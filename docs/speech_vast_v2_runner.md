@@ -39,7 +39,22 @@ python -m ccspeech v2 select-scope  --order en2zh ...;  python -m ccspeech v2 pl
 python -m ccspeech v2 plan-c --d-plan ... --output ...   # only after every D group is verified
 python -m ccspeech v2 freeze-report ...;  python -m ccspeech v2 final-test --plan ... --job ...
 python -m ccspeech v2 status|recover|restore ...
+# After total loss of the local filesystem (EMPTY root only):
+python -m ccspeech v2 bootstrap --protocol ... --root runs/vast_v2/campaign --operational ...
+# Runtime qualification (pilot campaigns only):
+python scripts/v2_qualify.py timing --output runs/vast_v2/qualification/timing
+python scripts/v2_qualify.py drive --output runs/vast_v2/qualification/drive
 ```
+
+## Durable control state and restart safety
+
+Every verified archive barrier also publishes a content-addressed control state (`control/states/<id>/` with `VERIFIED.json`) and then an append-only pointer (`control/pointers/<ns>-<sha>.json`). It contains the ledger, the ORIGINAL session deadline, the resolved protocol, plans, selections, group summaries, reports, the operational manifest and the code identity (commit, dirty flag, package hash); never credentials or raw inputs. It is not itself a ledger snapshot, so identities are not recursive. `bootstrap` refuses a root that already has a ledger, restores the newest verifiable state, restores small evidence files of archived jobs by SHA, and leaves checkpoints remote until a dependency needs them. Completed jobs are skipped, never retrained.
+
+A campaign root is bound to one resolved protocol and one original session (`control/`); a different protocol or deadline is refused. Both `run_plan` and a direct `run_job` first retry persisted unverified snapshots; `admit_group` refuses while any persisted backup is unresolved (other than this process's in-flight upload).
+
+Pilot campaigns (`resolve --pilot`) use a separate `*_pilot` campaign identity. Their sources may cover only part of TRAIN (recorded as `source_coverage`) but must hold more buffer entries than the MbPA K; pilot sources fan out only to pilot targets in the same campaign. Selection, report freezing and final tests reject pilot evidence. Research sources must observe every TRAIN window.
+
+Optional C (after every D group is verified) groups each replay method over both directions x three seeds at each direction's frozen scope; already completed A/B cells are reused, so new fits stay within 0–18.
 
 `run` uses `--remote rclone` (remote `cl_results:`, base `continual-cognitive-speech/<campaign_id>`, result folder root) by default; `--remote local --local-remote DIR` is for qualification in a separate directory. The operational manifest supplies measured `estimates_seconds`, `remote_resume_interval_seconds`, `final_reserve_seconds`, `reserve_bytes` (never below 40 GiB in research), `projected_job_bytes` and `retention_enabled`.
 

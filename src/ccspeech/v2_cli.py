@@ -37,6 +37,16 @@ def _campaign(args):
     from .backup import LocalDirRemote, RcloneRemote
     from .training.v2_runner import Campaign, read_session
     protocol = _protocol(args)
+    remote = _remote(args, protocol)
+    operational = _load(args.operational) if args.operational else {}
+    if args.command == "bootstrap":
+        return Campaign.bootstrap(protocol, args.root, remote=remote, operational=operational or None)
+    session = read_session(args.session) if args.session else None
+    return Campaign(protocol, args.root, remote=remote, operational=operational, session=session)
+
+
+def _remote(args, protocol):
+    from .backup import LocalDirRemote, RcloneRemote
     campaign_id = protocol["campaign_id"] + ("_pilot" if protocol.get("pilot") else
                                              "_smoke" if protocol["smoke"] else "")
     if args.remote == "rclone":
@@ -45,9 +55,7 @@ def _campaign(args):
         if not args.local_remote:
             raise SystemExit("--local-remote is required with --remote local")
         remote = LocalDirRemote(args.local_remote)
-    operational = _load(args.operational) if args.operational else {}
-    session = read_session(args.session) if args.session else None
-    return Campaign(protocol, args.root, remote=remote, operational=operational, session=session)
+    return remote
 
 
 def _common(parser, *, campaign=True):
@@ -116,6 +124,9 @@ def build_parser() -> argparse.ArgumentParser:
     test.add_argument("--job", required=True)
     status = commands.add_parser("status", help="Aggregate ledger status (no clinical content)")
     _common(status)
+    boot = commands.add_parser("bootstrap", help="Rebuild an EMPTY campaign root from the newest verified "
+                                                  "remote control state (after total local loss)")
+    _common(boot)
     recover = commands.add_parser("recover", help="Reconcile interrupted evictions")
     _common(recover)
     restore = commands.add_parser("restore", help="Hash-verified restore of archived files")
@@ -188,6 +199,8 @@ def main(argv=None) -> None:
         elif args.command == "final-test":
             jobs = {job["key"]: job for job in _load(args.plan)["jobs"]}
             print(json.dumps(v2_select.final_test(campaign, jobs[args.job])["job_key"]))
+        elif args.command == "bootstrap":
+            print(json.dumps(campaign.bootstrap_report, indent=2, default=str))
         elif args.command == "status":
             print(json.dumps(campaign.status(), indent=2))
         elif args.command == "recover":

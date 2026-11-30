@@ -137,7 +137,8 @@ def session(hours: float = 48.0) -> dict:
 
 def campaign(protocol: dict, root: Path, remote_root: Path, **kwargs) -> Campaign:
     kwargs.setdefault("operational", operational())
-    kwargs.setdefault("session", session())
+    # Default: reuse the campaign's persisted original session (never reset).
+    kwargs.setdefault("session", None)
     return Campaign(protocol, root, remote=LocalDirRemote(remote_root), **kwargs)
 
 

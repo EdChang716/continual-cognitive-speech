@@ -12,8 +12,9 @@ from .snapshot import (BackupError, build_snapshot, publish_snapshot, sha256_fil
 from .retention import RestoreError, RetentionError, evict, recover_evictions, restore_files
 from .queue import BackupBacklog, UploadWorker
 from .space import SpaceError, ensure_space
+from .control import bootstrap_control, code_identity, latest_verified_state, publish_control
 
 __all__ = ["Ledger", "LocalDirRemote", "RcloneRemote", "RemoteError", "BackupError", "build_snapshot",
            "publish_snapshot", "sha256_file", "verify_reference_chain", "RestoreError", "RetentionError",
            "evict", "recover_evictions", "restore_files", "BackupBacklog", "UploadWorker", "SpaceError",
-           "ensure_space"]
+           "ensure_space", "bootstrap_control", "code_identity", "latest_verified_state", "publish_control"]

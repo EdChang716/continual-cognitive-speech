@@ -32,7 +32,7 @@ def world(tmp_path_factory):
     hashes = make_data(base / "data")
     protocol = smoke_protocol(base / "data", hashes)
     plan = core_plan(protocol)
-    run = campaign(protocol, base / "campaign", base / "remote",
+    run = campaign(protocol, base / "campaign", base / "remote", session=session(),
                    operational=operational(remote_resume_interval_seconds=1e-9))
     report = run.run_plan(plan)
     yield {"protocol": protocol, "plan": plan, "root": base / "campaign", "remote": base / "remote",
@@ -192,6 +192,19 @@ def test_per_order_selection_b_d_c_planning_and_immutability(world, tmp_path):
         capacity = world["protocol"]["memory"]["capacity"][job["order"][0]][0]
         assert result["memory"]["initial"]["entries"] == capacity
         assert result["source"]["best_sha256"] == _result(copy, f"S-{job['order'][0]}-s{job['seed']}")["best_sha256"]
+    run.run_plan(plan_d, groups=["D:20", "D:15"])
+    plan_c = v2_select.plan_c(run, plan_d)
+    assert [g["name"] for g in plan_c["groups"]] == [f"C:{m}" for m in REPLAY_METHODS]
+    for group in plan_c["groups"]:  # Bilateral: both directions x three seeds per method.
+        members = [j for j in plan_c["jobs"] if j["group"] == group["name"]]
+        assert len(members) == 6 and {tuple(j["order"]) for j in members} == set(map(tuple, ORDERS))
+        for job in members:
+            assert job["scope"] == v2_select.pair_selection(run, job["order"])["winner"]["scope"]
+    assert 0 <= plan_c["evidence"]["new_fits"] <= 18
+    winners = {tuple(o): v2_select.pair_selection(run, o)["winner"] for o in ORDERS}
+    for order, winner in winners.items():
+        assert target_job(list(order), winner["method"], winner["scope"], .1, 31, "C")["key"] in \
+            plan_c["evidence"]["reused_cells"]
     frozen_path = copy["root"] / "selections" / "pair_en2zh.json"
     edited = json.loads(frozen_path.read_text())
     edited["winner"]["score"] += .1
@@ -356,7 +369,7 @@ def test_interrupted_run_resumes_from_verified_remote_resume_snapshot(world, tmp
 def test_admission_respects_deadline_reserve_and_unmeasured_costs(world, tmp_path):
     copy = _isolated(world, tmp_path)
     job = target_job(["en", "zh"], "er", "added_only", .2, 31, "X")
-    tight = campaign(world["protocol"], copy["root"], copy["remote"], session=session(hours=4.5),
+    tight = campaign(world["protocol"], tmp_path / "tight", copy["remote"], session=session(hours=4.5),
                      operational=operational(estimates_seconds={"target": 3600}))
     with pytest.raises(AdmissionError, match="final reserve"):
         tight.admit_group("X", [job])
@@ -364,7 +377,9 @@ def test_admission_respects_deadline_reserve_and_unmeasured_costs(world, tmp_pat
     with pytest.raises(AdmissionError, match="pilot"):
         unmeasured.admit_group("X", [job])
     with pytest.raises(AdmissionError):
-        campaign(world["protocol"], copy["root"], copy["remote"], session=None).admit_group("X", [job])
+        campaign(world["protocol"], tmp_path / "nosession", copy["remote"], session=None).admit_group("X", [job])
+    with pytest.raises(ValueError, match="original persisted deadline"):
+        campaign(world["protocol"], copy["root"], copy["remote"], session=session(hours=48))
 
 
 def test_final_test_requires_frozen_manifest_and_then_locks_training(world, tmp_path):
@@ -429,6 +444,9 @@ def test_source_fan_out_requires_exact_source_identity(world, tmp_path):
     from ccspeech.training.config import canonical_hash
     from ccspeech.training.v2_protocol import resolved_identity
     changed["protocol_hash"] = canonical_hash(resolved_identity(changed))
+    with pytest.raises(ValueError, match="different resolved protocol"):
+        campaign(changed, copy["root"], copy["remote"])
+    (copy["root"] / "control" / "protocol.json").unlink()  # Defense in depth below the root binding.
     run = campaign(changed, copy["root"], copy["remote"])
     job = target_job(["en", "zh"], "er", "added_only", .2, 31, "X")
     with pytest.raises(DependencyError, match="identity"):
@@ -449,3 +467,102 @@ def test_admission_uses_conservative_end_to_end_costs(world):
     measured_only = _open(world, operational=operational(estimates_seconds={}))
     upload = run.ledger.snapshot(record["completion_snapshot"])["publish_seconds"]
     assert measured_only.estimate_seconds(job) >= record["end_to_end_seconds"] + upload
+
+
+def test_direct_run_job_cannot_bypass_persisted_failed_backup(world, tmp_path):
+    copy = _isolated(world, tmp_path)
+    from ccspeech.backup import LocalDirRemote
+    first = campaign(world["protocol"], copy["root"], copy["remote"], operational=operational(retention_enabled=False))
+    first.remote = LocalDirRemote(copy["remote"], fail_after_files=0)
+    first.worker._publish = first._publish
+    job = target_job(["zh", "en"], "er", "added_only", .1, 42, "X")
+    first.run_job(job)
+    with pytest.raises(RuntimeError):
+        first.worker.wait()
+    failed = [k for k, v in first.ledger.read()["snapshots"].items() if v["state"] == "failed"]
+    assert failed
+    # New process (fresh worker) with a still-failing remote: the direct entry
+    # point recovers first and blocks before any training call.
+    import ccspeech.training.loop as loop_module
+    calls = []
+    real = loop_module.train_stage
+    loop_module.train_stage = lambda *a, **k: calls.append(1) or real(*a, **k)
+    try:
+        restarted = campaign(world["protocol"], copy["root"], copy["remote"])
+        restarted.remote = LocalDirRemote(copy["remote"], fail_after_files=0)
+        with pytest.raises(AdmissionError, match="still fails"):
+            restarted.run_job(target_job(["en", "zh"], "er", "added_only", .1, 42, "X"))
+        assert calls == []
+        healthy = campaign(world["protocol"], copy["root"], copy["remote"])
+        healthy.run_job(job)  # Already trained: only the archive is completed.
+        assert calls == [] and healthy.ledger.job(job["key"])["status"]["backed_up"]
+    finally:
+        loop_module.train_stage = real
+
+
+def test_fresh_root_bootstrap_recovers_control_state_without_retraining(world, tmp_path):
+    copy = _isolated(world, tmp_path)
+    original = json.loads((copy["root"] / "control" / "session.json").read_text())
+    fresh_root = tmp_path / "fresh"
+    from ccspeech.backup import LocalDirRemote
+    from ccspeech.training.v2_runner import Campaign
+    import ccspeech.training.loop as loop_module
+    calls = []
+    real = loop_module.train_stage
+    loop_module.train_stage = lambda *a, **k: calls.append(1) or real(*a, **k)
+    try:
+        run = Campaign.bootstrap(world["protocol"], fresh_root, remote=LocalDirRemote(copy["remote"]),
+                                 operational=operational())
+        assert run.session == original  # Original deadline preserved, not reset.
+        assert run.status()["jobs"] == {"trained": 39, "evaluated": 39, "backed_up": 39}
+        report = run.run_plan(world["plan"])
+        assert report["ran"] == [] and len(report["skipped_complete"]) == 39 and calls == []
+        # Dependencies come back from verified archives on demand.
+        job = target_job(["en", "zh"], "er", "encoder_lora", .1, 31, "X")
+        source = run.source_artifacts(job)
+        assert sha256_file(source["best"]) == _result(world, "S-en-s31")["best_sha256"]
+        result = run.run_job(job)
+        assert result["source"]["best_sha256"] == _result(world, "S-en-s31")["best_sha256"]
+        assert len(calls) == 1
+    finally:
+        loop_module.train_stage = real
+    with pytest.raises(Exception, match="existing local ledger"):
+        Campaign.bootstrap(world["protocol"], fresh_root, remote=LocalDirRemote(copy["remote"]))
+
+
+def test_pilot_source_to_target_fan_out_stays_isolated(world, tmp_path):
+    from v2_fixtures import smoke_contract, TINY_MODEL
+    from ccspeech.training.config import canonical_hash
+    from ccspeech.training.v2_protocol import resolve_protocol, resolved_identity
+    hashes = {split: world["protocol"]["data"]["manifest_sha256"][split] for split in ("train", "validation")}
+    pilot = resolve_protocol(smoke_contract(hashes), data_root=str(world["data"]), smoke=True, pilot=True,
+                             runtime={"device": "cpu", "num_threads": 1, "max_steps_per_stage": 4})
+    pilot["model"] = json.loads(json.dumps(TINY_MODEL))
+    pilot["max_length"] = 64
+    pilot["protocol_hash"] = canonical_hash(resolved_identity(pilot))
+    run = campaign(pilot, tmp_path / "pilot", tmp_path / "pilot_remote", session=session())
+    assert run.campaign_id.endswith("_pilot")
+    source = run.run_job(source_job("en", 31))
+    assert source["pilot"] and not source["source_coverage"]["complete"]
+    assert source["source_coverage"]["observed_windows"] == 8 < source["source_coverage"]["train_windows"]
+    target = run.run_job(target_job(["en", "zh"], "mbpa_speech", "full", .1, 31, "P"))
+    assert target["pilot"] and target["source"]["best_sha256"] == source["best_sha256"]
+    with pytest.raises(v2_select.SelectionError, match="Pilot"):
+        v2_select.verified_result(run, target_job(["en", "zh"], "mbpa_speech", "full", .1, 31, "P"))
+    with pytest.raises(v2_select.SelectionError):
+        v2_select.select_method(run, ["en", "zh"])
+    # Research campaigns never see pilot artifacts (different campaign identity).
+    research = _open(world)
+    assert research.ledger.job("T-en2zh-mbpa_speech-full-m10-s31")["identity"] != target["identity"] or \
+        not research.verified_result(target_job(["en", "zh"], "mbpa_speech", "full", .1, 31, "A")).get("pilot")
+
+
+def test_admit_group_itself_refuses_persisted_unresolved_backup(world, tmp_path):
+    copy = _isolated(world, tmp_path)
+    run = campaign(world["protocol"], copy["root"], copy["remote"])
+    some = sorted(run.ledger.read()["snapshots"])[0]
+    with run.ledger.transaction() as data:
+        data["snapshots"][some]["state"] = "failed"
+    restarted = campaign(world["protocol"], copy["root"], copy["remote"])
+    with pytest.raises(AdmissionError, match="unresolved"):
+        restarted.admit_group("X", [target_job(["en", "zh"], "er", "added_only", .2, 31, "X")])

@@ -23,6 +23,8 @@ class SelectionError(RuntimeError):
 
 
 def _guard_open(campaign: Campaign) -> None:
+    if campaign.protocol.get("pilot"):
+        raise SelectionError("Pilot campaigns cannot select, plan follow-ups or freeze reports")
     if campaign.ledger.read()["final_test_opened"]:
         raise SelectionError("Final-test access has started; no further selection or planning is allowed")
     if campaign.worker.error is not None:
@@ -30,8 +32,16 @@ def _guard_open(campaign: Campaign) -> None:
 
 
 def verified_result(campaign: Campaign, job: dict) -> dict:
-    """Load a run's result only if it is complete, verified and unedited."""
-    return campaign.verified_result(job, error=SelectionError)
+    """Load a run's result only if it is complete, verified and unedited.
+
+    Selection, report freezing and final tests never accept pilot evidence.
+    """
+    if campaign.protocol.get("pilot"):
+        raise SelectionError("Pilot campaigns cannot select, freeze reports or open final tests")
+    result = campaign.verified_result(job, error=SelectionError)
+    if result.get("pilot"):
+        raise SelectionError(f"Pilot evidence is not admissible: {job['key']}")
+    return result
 
 
 def candidate(campaign: Campaign, order, method: str, scope: str, fraction: float) -> dict:
@@ -160,27 +170,35 @@ def plan_d(campaign: Campaign) -> dict:
     return make_plan(protocol, "D", jobs, {k: v["content_hash"] for k, v in pairs.items()})
 
 
-def plan_c(campaign: Campaign, d_plan: dict | None = None) -> dict:
-    """Optional confirmation after D; skips cells that already exist in A."""
+def plan_c(campaign: Campaign, d_plan: dict) -> dict:
+    """Optional bilateral confirmation, admitted only after every D group.
+
+    One group per replay method spans BOTH directions x three seeds, each
+    direction at its own frozen selected scope. Cells already completed in A
+    or B (same scientific identity) are listed for completeness and reused by
+    run_plan without retraining, so new fits stay within 0-18. The frozen D
+    pair is never changed by C.
+    """
     _guard_open(campaign)
     protocol = campaign.protocol
-    if d_plan is not None:
-        for group in d_plan["groups"]:
-            if campaign.ledger.read().get("groups", {}).get(group["name"], {}).get("state") != "verified":
-                raise DependencyError("C is admitted only after every D group is verified")
+    for group in d_plan["groups"]:
+        if campaign.ledger.read().get("groups", {}).get(group["name"], {}).get("state") != "verified":
+            raise DependencyError("C is admitted only after every D group is verified")
     pairs = {order_label(o): pair_selection(campaign, o) for o in protocol["orders"]}
-    jobs = []
-    for order in protocol["orders"]:
-        winner = pairs[order_label(order)]["winner"]
-        if winner["scope"] == "full":
-            continue  # Already present in A; no new fits.
-        for method in REPLAY_METHODS:
-            if method == winner["method"]:
-                continue
-            for seed in protocol["seeds"]:
-                jobs.append(target_job(order, method, winner["scope"], protocol["memory"]["core_fraction"], seed,
-                                       f"C:{order_label(order)}:{method}"))
-    return make_plan(protocol, "C", jobs, {k: v["content_hash"] for k, v in pairs.items()})
+    jobs, reused = [], []
+    for method in REPLAY_METHODS:
+        for seed in protocol["seeds"]:
+            for order in protocol["orders"]:
+                scope = pairs[order_label(order)]["winner"]["scope"]
+                job = target_job(order, method, scope, protocol["memory"]["core_fraction"], seed, f"C:{method}")
+                jobs.append(job)
+                if campaign.is_complete(job):
+                    reused.append(job["key"])
+    evidence = {k: v["content_hash"] for k, v in pairs.items()}
+    evidence.update(reused_cells=sorted(reused), new_fits=len(jobs) - len(reused))
+    if not 0 <= evidence["new_fits"] <= 18:
+        raise SelectionError("C would require more than the protocol's 18 new fits")
+    return make_plan(protocol, "C", jobs, evidence)
 
 
 def freeze_report(campaign: Campaign) -> dict:

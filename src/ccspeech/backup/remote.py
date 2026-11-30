@@ -84,6 +84,10 @@ class LocalDirRemote:
         target = self._target(remote)
         return target.read_bytes() if target.is_file() else None
 
+    def list_files(self, remote: str) -> list[str]:
+        target = self._target(remote)
+        return sorted(p.name for p in target.iterdir() if p.is_file()) if target.is_dir() else []
+
     def md5(self, remote: str) -> str | None:
         target = self._target(remote)
         if not target.is_file():
@@ -159,6 +163,12 @@ class RcloneRemote:
         if result.returncode:
             raise RemoteError(f"rclone cat failed with status {result.returncode}")
         return result.stdout
+
+    def list_files(self, remote: str) -> list[str]:
+        result = self._run("lsf", self._path(remote), "--files-only", "--max-depth", "1")
+        if result.returncode:
+            return []
+        return sorted(line for line in (result.stdout or "").splitlines() if line)
 
     def md5(self, remote: str) -> str | None:
         """Drive-side MD5 of one remote file (no download), or None if absent."""
