@@ -45,6 +45,9 @@ class TimescaleOptimizer:
         self.initial_lrs = [[group["lr"] for group in optimizer.param_groups]
                             if optimizer is not None else None for optimizer in (self.fast, self.slow)]
         self.lr_factor = 1.0
+        self.grad_norm_max = 0.0
+        self.grad_norm_last = None
+        self.grad_norm_sum = 0.0
 
     def set_lr_factor(self, factor: float) -> None:
         """Apply a schedule multiplier to the initial LR of every group."""
@@ -69,8 +72,14 @@ class TimescaleOptimizer:
         self.batches += 1
         if self.clip_scope == "global":
             parameters = self.fast_parameters + self.slow_parameters
-            if self.max_grad_norm is not None:
-                torch.nn.utils.clip_grad_norm_(parameters, self.max_grad_norm)
+            norm = torch.nn.utils.clip_grad_norm_(parameters, self.max_grad_norm if self.max_grad_norm is not None
+                                                  else float("inf"))
+            norm = float(norm)
+            if not torch.isfinite(torch.tensor(norm)):
+                raise FloatingPointError("Nonfinite gradient norm; refusing the optimizer step")
+            self.grad_norm_last = norm
+            self.grad_norm_max = max(self.grad_norm_max, norm)
+            self.grad_norm_sum += norm
             for optimizer in (self.fast, self.slow):
                 if optimizer is not None:
                     optimizer.step()
@@ -133,7 +142,8 @@ class TimescaleOptimizer:
                 "slow_optimizer_steps": self.slow_steps, "slow_interval": self.slow_interval,
                 "head_interval": self.head_interval, "pending_slow_batches": self.pending_batches,
                 "pending_fast_batches": self.pending_fast_batches, "clip_scope": self.clip_scope,
-                "lr_factor": self.lr_factor}
+                "lr_factor": self.lr_factor, "grad_norm_max": self.grad_norm_max,
+                "grad_norm_last": self.grad_norm_last, "grad_norm_sum": self.grad_norm_sum}
 
     def state_dict(self) -> dict:
         return {"fast": self.fast.state_dict() if self.fast is not None else None,
@@ -166,3 +176,6 @@ class TimescaleOptimizer:
         self.slow_steps = int(state["slow_optimizer_steps"])
         # Optimizer state_dict already restores each group's scheduled LR.
         self.lr_factor = float(state.get("lr_factor", 1.0))
+        self.grad_norm_max = float(state.get("grad_norm_max", 0.0))
+        self.grad_norm_last = state.get("grad_norm_last")
+        self.grad_norm_sum = float(state.get("grad_norm_sum", 0.0))
