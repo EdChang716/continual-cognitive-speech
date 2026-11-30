@@ -1,12 +1,13 @@
 {
   "schema_version": 1,
   "document_type": "planning_contract_not_engine_config",
-  "protocol_id": "speech_vast_v2_20261130_r2",
+  "protocol_id": "speech_vast_v2_20261130_r3",
   "status": "requires_runner_implementation_and_gpu_qualification",
   "plan": "docs/speech_vast_experiment_plan.md",
   "handoff": "docs/claude_vast_speech.md",
   "parameter_evidence": "docs/speech_parameter_provenance.md",
   "backup_contract": "docs/vast_backup_protocol.md",
+  "operational_revision": "single_gpu_200gb_verified_drive_archive_with_bounded_local_cache",
   "repository": "git@github.com:EdChang716/continual-cognitive-speech.git",
   "input_drive_folder_id": "1F8PnLDto77jWNNTvXChJH-DefKO3Z6Gp",
   "result_drive_folder_id": "1yyABhPdYVpq1IeAAAVbW46aiykfgDWGf",
@@ -136,13 +137,31 @@
     "required_through_B": 63, "through_D": 81, "maximum_with_C": 99,
     "counts_exclude_inference_passes": true
   },
+  "execution_storage": {
+    "gpu_workers": 1,
+    "requested_disk_gb": 200,
+    "local_retention": "bounded_working_cache_after_verified_remote_archive",
+    "remote_retention": "preserve_all_successful_artifacts_no_remote_deletion",
+    "pin_locally": ["frozen_inputs", "pretrained_model", "six_source_best_weights", "four_memory_states_per_source", "active_run_resume_state", "manifests_metrics_and_receipts"],
+    "evict_after_verified_archive": ["completed_source_last", "completed_target_and_joint_checkpoints", "completed_upload_staging"],
+    "max_pending_upload_snapshots": 1,
+    "minimum_free_gib": 40,
+    "space_reserve_policy": "max_40gib_and_measured_atomic_save_snapshot_restore_peak",
+    "remote_resume_cadence": "measure_and_record_wall_clock_and_transfer_budget_at_quiescent_checkpoint_boundaries",
+    "source_and_run_completion_upload": "immediate_verified_barrier",
+    "unchanged_artifacts": "content_hash_references_without_reupload",
+    "archive_ledger": "completed_archived_is_not_missing_and_must_not_trigger_retraining",
+    "restore": "verify_manifest_and_payload_sha256_before_loading",
+    "delete_active_or_unverified_local_files": false,
+    "implementation_status": "required_before_research_queue"
+  },
   "reporting": {
     "metrics": ["accuracy", "macro_f1", "balanced_accuracy", "auroc"],
     "unit": "participant",
     "seed_summary": "mean_and_sample_standard_deviation",
     "bootstrap_unit": "participant_within_language_not_window_or_seed_replica",
     "final_test_requires_frozen_reporting_manifest": true,
-    "upload_on": ["source_completion", "checkpoint_boundary", "run_completion", "method_group_completion", "selection", "final_report"],
+    "upload_on": ["source_completion", "scheduled_quiescent_checkpoint_boundary", "run_completion", "method_group_completion", "selection", "final_report"],
     "backup_requires_verified_receipt": true
   }
 }

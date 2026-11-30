@@ -16,6 +16,8 @@ Give Claude **[the Vast.ai implementation and execution handoff](docs/claude_vas
 
 Revision2 fixes joint training to the inherited English-base optimizer/schedule (LR1e-4, WD.01, StepLR2/.1), with **three seed runs and no LR calibration**. The full plan requires63 training trajectories through B,81 through D and81–99 including optional C; inference/pilots are accounted separately.
 
+Revision3 keeps those research settings and uses **one GPU with a 200GB local working cache**. Keep the six source best checkpoints and replay states locally; upload completed runs to Drive, verify their contents, then evict eligible inactive local checkpoint copies. Restore archived runs for evaluation without retraining. The required archive ledger, bounded upload queue, at-least40GiB free-space reserve and verified cleanup are part of the Claude implementation handoff, not existing automatic cleanup. Remote results remain preserved.
+
 The [parameter evidence](docs/speech_parameter_provenance.md) distinguishes historical full-FT/LoRA recipes and TEST-assisted parameter selection from this task's new validation-only decisions. Seeds are a reused predesignated panel, not the best-scoring three. The [backup instructions](docs/vast_backup_protocol.md) include SSH, headless rclone authorization, immutable checkpoint snapshots and restore. Results belong in [this designated Drive folder](https://drive.google.com/drive/folders/1yyABhPdYVpq1IeAAAVbW46aiykfgDWGf?usp=sharing); input data remain in the separate dataset folder below. Back up each source/run immediately, then each complete method group.
 
 ## Existing staged-v1 implementation (legacy)

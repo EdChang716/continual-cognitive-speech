@@ -2,6 +2,8 @@
 
 You are working on the GPU instance Edward has opened. Prepare and run the course project in `git@github.com:EdChang716/continual-cognitive-speech.git`. **Do not provision another instance, restart an unrelated job, or change another project's queue.** This handoff includes required engineering work before the new research schedule is launchable. Do not execute the old RunPod/staged-v1 queue and call it v2.
 
+**Operational revision 3 uses one GPU and approximately 200 GB of local working storage.** Archive complete results to the designated private Drive and evict eligible local checkpoint copies only after integrity verification, as specified below. This does not change the research parameters, three seeds, both orders, stage priorities or existing 48-hour deadline. Do not launch a second GPU worker or assume two GPUs were rented. The archive-aware queue and retention manager still need implementation and testing.
+
 Read these files after cloning:
 
 1. `AGENTS.md`.
@@ -15,7 +17,7 @@ Dataset input Drive: **https://drive.google.com/drive/folders/1F8PnLDto77jWNNTvX
 
 Result/checkpoint Drive: **https://drive.google.com/drive/folders/1yyABhPdYVpq1IeAAAVbW46aiykfgDWGf?usp=sharing**
 
-Results must go inside `continual-cognitive-speech/<persisted-campaign-id>/` under that exact result folder. Keep the data folder read-only. Upload each source checkpoint and each individual completed run, then a method-group summary after both orders/all seeds. Also preserve resumable checkpoint-boundary snapshots. Do not wait until the entire campaign ends to back up.
+Results must go inside `continual-cognitive-speech/<persisted-campaign-id>/` under that exact result folder. Keep the data folder read-only. Upload each source checkpoint and each individual completed run, then a method-group summary after both orders/all seeds. Also preserve consistent resume snapshots on a measured remote-backup cadence, separately from frequent atomic local saves. Do not wait until all source fits or the entire campaign ends to back up; do not upload a new full checkpoint pair at every epoch by default.
 
 ## 1. Connect, authenticate, clone and record the environment
 
@@ -86,6 +88,9 @@ Keep data, models, methods, training, evaluation and backup/orchestration separa
 | D independent of C | Freeze A+B pair per order and launch capacity jobs without a fabricated confirmation artifact; C is optional after D |
 | New seeds/config identity | Use 31/42/200, both orders, mixture6; reject accidental staged-v1 42/43/44 or mixture10 evidence |
 | Backup integration | Quiescent atomic snapshots, background upload queue, integrity receipt, source/run/group barriers, retry/resume and bounded backlog |
+| 200 GB working-cache retention | Pin six source selected checkpoints and all four memory states per source; archive source resume state and completed target/joint checkpoints; evict only verified inactive local copies under a lock |
+| Archive-aware completion and restore | Distinguish trained/evaluated/backed-up/locally-present states; absence of an archived checkpoint must not launch duplicate training; restore selected model and matching memory/config/dependencies for later evaluation |
+| Transfer budget and deduplication | One upload worker/one pending snapshot; separate local-save and measured remote-resume cadence; unchanged files reference verified immutable snapshots; account for bytes, quotas, storage and recovery gap |
 | Cost/completion ledger | Actual per-run training, inference, disk/upload costs; complete/missing groups; one global deadline including final-evaluation reserve |
 
 The old engine has pieces of sparse replay and nearest/random adaptation; it does not yet expose the efficient shared training/selection contract above. The old P4 wrapper accepts ER/DER++/smart parents and cannot serve as the new MbPA global baseline without changes. The old staged selector expects one winner over both orders and requires C; neither is the new policy.
@@ -107,6 +112,9 @@ Implement focused tests for changed semantics, then run the full suite. Minimum 
 - Both orders/all three seeds are required before selecting a method/scope or completing a group. A missing seed, edited artifact, wrong hash, pilot result or prematurely opened test report fails selection.
 - Capacity planning works with a valid A+B selection and no C; 10% is reused; C does not overwrite D's frozen choice.
 - Snapshot/backup tests cover interrupted uploads, conflicting immutable paths, last-marker publication, missing parent source, bad download hash and crash/resume. Never mark a method backed up merely because a directory exists in Drive.
+- Retention refuses active checkpoints, pinned source weights/memories, symlinks/out-of-root paths, failed or incomplete verification and remote deletion. Inject a crash before/after local unlink and confirm the ledger recovers without duplicate training or loss of the archive locator.
+- A completed run whose weights were evicted restores the same selected model and matching memory/config for inference; source hashes and predictions match before eviction. A training-complete/evaluation-pending MbPA run resumes evaluation without another global fit. A missing or corrupted archive blocks recovery rather than triggering retraining.
+- The upload queue admits at most one pending/in-flight immutable snapshot. Projected checkpoint/`.part`/restore peaks respect the measured reserve, with a minimum of 40 GiB; backlog or integrity failure stops new work. Reference-based deduplication rejects missing/cyclic dependencies, and restoration verifies all referenced SHA256 values.
 
 Keep participant metadata, predictions, model weights, logs with clinical text and authentication material out of Git. Commit/push only implementation, tests and sanitized protocol/docs. No force pushes. Preserve local user changes.
 
@@ -117,6 +125,10 @@ Before producing research rows, save an immutable resolved protocol manifest, so
 Use the pinned full Whisper-medium weights for GPU pilots, with limited current steps and clearly flagged sampled validation. Pilot at least full FT, each new update scope, the adaptive Smart controller and the MbPA inference loop. Pilots establish finite losses, memory, throughput and restore behavior; their scores cannot select winners or count as a completed seed.
 
 Measure separate training, direct validation, local inference, checkpoint-save and upload costs. Estimate the six-run A method groups and final-test reserve using full dataset counts. One GPU runs one training process; a CPU/upload worker may overlap safely. Cache static log-Mel/tokenization and frozen retrieval keys, never feature activations from a backbone being fine-tuned. If hardware requires a precision/effective-batch revision, version the common protocol and repeat affected pilots before research starts.
+
+Measure the actual persistent disk allocation and peak staging/checkpoint bytes, not the host card's maximum available capacity. Budget at least 40 GiB free, increasing it if measurements require. Before research, demonstrate one representative checkpoint upload, dependency verification, eligible local eviction and exact restoration in a separate test directory. Pin all six source `best.pt` files (approximately 19 GB total weights) and all four initial memory states per source; keep active resume state plus small result/config/receipt files. The estimated total working set including reserve is 100–155 GB, not a capacity guarantee. Avoid a second copied/compressed archive beside the one pending snapshot.
+
+Record the measured remote-resume interval, maximum recovery gap, expected uploaded bytes and actual account storage/transfer limits in the operational manifest. Maintain frequent local atomic resume saves, immediate completed-source/run backups and a bounded background upload. If a required backup is overdue or fails, wait at a safe boundary and stop new admissions rather than deleting unverified files. Unchanged selected weights can reference an earlier verified immutable snapshot; verify the entire dependency chain. Do not automatically delete remote checkpoint history or assume replacing files avoids transfer quotas.
 
 **The user explicitly removed joint LR calibration in revision2.** Run joint directly with the inherited canonical English-base settings: AdamW LR1e-4, weight decay.01, batch2/no accumulation, StepLR2/.1, maximum10epochs, minimum5/patience3, seeds31/42/200. Keep this campaign's full-FT, binary model and common unweighted CE; the old English base used LoRA/weighted CE, so this is hyperparameter transfer. Validation chooses the checkpoint and early-stop epoch only. Do not create LR candidates, a calibration seed, extra joint fits or an implicit fallback search. Hardware timing pilots remain separate from parameter selection.
 
@@ -136,7 +148,7 @@ Main-through-B has63 training trajectories; throughD has81; optionalC brings it 
 
 Read the same `runs/vast_v2/session.json` deadline throughout. Reserve at least4hours, or the larger measured final-evaluation/upload requirement. Before admitting a group, include all required seeds/orders, outstanding upload work and the reserve. If A cannot finish, do not spend its remaining budget on B/C/D. Save complete groups and explicitly report unrun cells. A 2/3-seed group is not a complete three-seed result.
 
-Use the immutable backup procedure in `docs/vast_backup_protocol.md`; do not `rclone sync` the live `runs/` tree. Every completed source/run requires `copy`→hash check→`VERIFIED.json` last. Source dependencies are stored once and referenced by hashes. Keep resume state as well as selected weights. Never delete the only copy to free disk space. Repeated backup failures block admitting new expensive work, not trigger retraining already completed runs.
+Use the immutable backup procedure in `docs/vast_backup_protocol.md`; do not `rclone sync`, `move` or `purge` the live `runs/` tree. Every completed source/run requires `copy`→hash/dependency check→`VERIFIED.json` last. Source dependencies are stored once and referenced by hashes. Keep both selected and resumable states in verified Drive archives; after required immediate evaluation finishes, the retention manager may evict only the eligible local copies. Keep active resume state and pinned source selected weights/memories locally. Persist archive locations and verified completion evidence before eviction. Later evaluation downloads only the needed selected model, matching TRAIN memory, config and dependencies; it does not retrain the global model. Repeated backup failures block admitting new work.
 
 ## 7. Evaluate, report and hand back
 
@@ -153,6 +165,7 @@ Deliver:
 - MbPA sparse-direct/nearest/random controls on common checkpoints; source-local and final-local retention compared at matching scope/capacity.
 - Participant accuracy, macro-F1, balanced accuracy, AUROC; seed mean±SD; participant bootstrap intervals and transfer diagnostics. Do not label target-minus-target-only gain as standard FWT without defining its reference.
 - Runtime, replay/current counts, local steps, peak GPU memory, storage and upload receipts; completed/failed/unrun counts and remaining work.
+- Archive/residency ledger, remote-resume cadence and measured recovery gap, transfer bytes/costs, local eviction receipts and representative restore verification. Distinguish archived-complete results from missing/incomplete experiments.
 - Final code commit, complete resolved configs, data/model hashes, reproducible commands and the exact Drive paths. Raw participant outputs stay restricted; public Git contains sanitized code/docs only.
 
 The final handoff must distinguish implemented/tested behavior, completed GPU research runs, timing pilots, inherited historical evidence and pending work. Do not claim the final-paper recipe is fully verified or the result folder is backed up unless its evidence exists.

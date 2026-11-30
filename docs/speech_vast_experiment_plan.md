@@ -1,6 +1,6 @@
 # Speech experiment plan for Vast.ai, v2
 
-Prepared 2026-11-30; revision 2 (`speech_vast_v2_20261130_r2`) removes joint LR calibration at the user's request. **This is the new planning contract, not an already implemented queue.** It supersedes the RunPod staged-v1 handoff for the next campaign. The existing engine is useful implementation infrastructure, but its source cache, selectors, Smart method and backup hooks must be updated before launching this plan. See [Claude implementation/execution handoff](claude_vast_speech.md), [parameter evidence](speech_parameter_provenance.md) and [backup protocol](vast_backup_protocol.md).
+Prepared 2026-11-30; revision 3 (`speech_vast_v2_20261130_r3`) adopts one GPU and a 200GB local working cache with verified Drive archives. Revision 2 removed joint LR calibration; its research recipes, seeds and experiment counts remain unchanged. **This is the new planning contract, not an already implemented queue.** It supersedes the RunPod staged-v1 handoff for the next campaign. The existing engine is useful implementation infrastructure, but its source cache, selectors, Smart method and backup hooks must be updated before launching this plan. See [Claude implementation/execution handoff](claude_vast_speech.md), [parameter evidence](speech_parameter_provenance.md) and [backup protocol](vast_backup_protocol.md).
 
 ## Fixed decisions
 
@@ -33,6 +33,12 @@ flowchart TD
 ```
 
 S and J are training jobs, not hyperparameter-search phases. On one GPU run them serially; parallelize CPU preparation and immutable uploads, not competing full-FT processes.
+
+### Single-GPU working storage
+
+Configure one GPU worker and a 200GB container disk. Keep the input release, pretrained weights, all six source best checkpoints and their four memory states, the active run's resume state, and small configuration/metric/receipt files locally. Archive each completed source/run immediately to the designated private Drive folder, verify its payload and dependencies, then allow only eligible, inactive local checkpoint copies to be evicted. Do not delete remote artifacts. Completed-but-archived ledger entries must restore on demand rather than restart training. Final evaluation restores the selected weights, matching memory/configuration and required source dependencies one run at a time.
+
+Allow at most one pending immutable upload snapshot. Retain at least 40GiB free, or the larger measured atomic-save/snapshot/restore peak; block new work when backups or disk reserve cannot keep up. Frequent local resume saves do not require uploading a new full model/optimizer pair at every epoch. Measure and record the remote resume cadence and transfer budget before research starts; source/run completion uploads remain mandatory. Use content-hash references for unchanged artifacts. Implement the archive ledger, verified eviction and restoration tests specified in the [backup contract](vast_backup_protocol.md) before admitting research jobs. This operational revision neither changes model precision nor resets the single campaign deadline.
 
 ## S: six reusable sources, also the single-language baselines
 
