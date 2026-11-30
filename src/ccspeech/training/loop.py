@@ -18,6 +18,7 @@ import torch
 from torch.nn import functional as F
 
 from ccspeech.methods.optim import TimescaleOptimizer
+from ccspeech.methods.smart_replay import AdaptiveSmartController, final_layer, flat_gradient
 from ccspeech.models import parameter_groups
 from ccspeech.training.config import canonical_hash, semantic_config
 from ccspeech.training.state import (
@@ -60,17 +61,51 @@ def _tensor_bytes(value) -> int:
     return 0
 
 
+SPARSE_METHODS = {"sparse_replay", "mbpa", "mbpa_random", "mbpa_speech"}
+STAGE_METHODS = {"sequential", "er", "smart_er", "derpp", "smart_replay_adaptive"} | SPARSE_METHODS
+
+
+def scheduled_lr_factor(schedule: dict | None, epoch: int) -> float:
+    """StepLR multiplier for a zero-based epoch; ``None`` means constant LR."""
+    if schedule is None:
+        return 1.0
+    if (schedule.get("type") != "step" or type(schedule.get("step_size")) is not int
+            or schedule["step_size"] < 1 or not 0 < schedule.get("gamma", 0) <= 1
+            or set(schedule) - {"type", "step_size", "gamma"}):
+        raise ValueError("lr_schedule must be {type: step, step_size >= 1, 0 < gamma <= 1}")
+    return float(schedule["gamma"]) ** (epoch // schedule["step_size"])
+
+
+def _early_stopping(settings: dict | None) -> dict | None:
+    if settings is None:
+        return None
+    if (set(settings) != {"min_epochs", "patience"} or type(settings["min_epochs"]) is not int
+            or type(settings["patience"]) is not int or settings["min_epochs"] < 1 or settings["patience"] < 1):
+        raise ValueError("early_stopping requires positive integer min_epochs and patience")
+    return settings
+
+
 def train_stage(model, retrieval_model, collator, train_records, memory,
                 config: dict, output_dir, *, stage: str, epochs: int,
-                method: str, validate_fn, resume: bool = False) -> dict:
+                method: str, validate_fn, resume: bool = False,
+                admission_memories: list | None = None, on_checkpoint=None) -> dict:
     """Train a complete stage, atomically checkpointing all resumable state.
 
     A checkpoint cursor refers to the NEXT current-data batch. Each batch and
     its sparse replay updates form one checkpoint transaction. New examples
     enter reservoir memory once, on epoch zero, with their pre-update logits.
     Sparse replay thresholds count these unique examples, not repeated epochs.
+
+    ``admission_memories`` are additional reservoirs (for example the four
+    source-memory budgets) that receive the same first-encounter entries as
+    ``memory`` without being replayed. Each has its own private admission RNG,
+    so they never consume model/dropout RNG. ``training.lr_schedule`` (StepLR
+    per epoch), ``training.early_stopping`` (minimum epochs + patience on the
+    validation selection score) and ``training.clip_scope`` are active fields.
+    ``on_checkpoint(event, info)`` runs after each quiescent epoch-boundary and
+    completion save of ``last.pt`` (and the associated ``best.pt``).
     """
-    if method not in {"sequential", "er", "smart_er", "derpp", "sparse_replay", "mbpa", "mbpa_random"}:
+    if method not in STAGE_METHODS:
         raise ValueError(f"Unknown stage method: {method}")
     if type(epochs) is not int or epochs < 1:
         raise ValueError("epochs must be a positive integer")
@@ -112,6 +147,20 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
     alpha, beta = memory_config.get("alpha", .5), memory_config.get("beta", .5)
     if alpha < 0 or beta < 0:
         raise ValueError("DER++ coefficients must be nonnegative")
+    replay_weight = memory_config.get("replay_ce_weight", 1.0)
+    if type(replay_weight) not in {int, float} or not replay_weight >= 0:
+        raise ValueError("replay_ce_weight must be nonnegative")
+    schedule = training.get("lr_schedule")
+    scheduled_lr_factor(schedule, 0)
+    stopping = _early_stopping(training.get("early_stopping"))
+    extra_memories = list(admission_memories or [])
+    if any(extra is memory for extra in extra_memories):
+        raise ValueError("Admission memories must be distinct from the replay memory")
+    controller = None
+    if method == "smart_replay_adaptive":
+        controller = AdaptiveSmartController(memory_config.get("smart", {}), epochs * len(records),
+                                             seed=int(hashlib.sha256(f"{config['seed']}:{stage}:smart".encode())
+                                                      .hexdigest()[:12], 16))
     if method != "sequential" and memory.capacity < 1:
         raise ValueError("Replay methods require nonzero memory capacity")
     if memory_config.get("capacity", memory.capacity) != memory.capacity:
@@ -126,7 +175,7 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
     model.to(device)
     if retrieval_model is model:
         raise ValueError("Retrieval must use a separate fixed encoder")
-    if memory.capacity and retrieval_model is None:
+    if (memory.capacity or any(extra.capacity for extra in extra_memories)) and retrieval_model is None:
         raise ValueError("A fixed retrieval encoder is required for stored keys")
     if retrieval_model is not None:
         retrieval_model.to(device).eval().requires_grad_(False)
@@ -141,6 +190,7 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
         head_interval=timescales.get("head_interval", 1),
         weight_decay=training.get("weight_decay", 0.),
         max_grad_norm=training.get("max_grad_norm", 1.),
+        clip_scope=training.get("clip_scope", "group"),
     )
     directory = Path(output_dir)
     directory.mkdir(parents=True, exist_ok=True)
@@ -148,8 +198,10 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
     config_hash = canonical_hash(semantic_config(config))
     fingerprint = _training_fingerprint(config, records, stage, epochs, method)
     batch_count = math.ceil(len(records) / batch_size)
-    epoch = batch_cursor = 0
+    epoch = batch_cursor = stream_position = 0
     best_score = None
+    best_epoch = None
+    early_stopped = False
     last_validation = None
     last_validation_signature = None
     admitted: set[str] = set()
@@ -160,6 +212,8 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
              "smart_selection_calls": 0, "smart_selection_candidates": 0,
              "smart_selection_selected": 0, "smart_selection_participant_repeats": 0,
              "smart_selection_seconds": 0.,
+             "smart_updates": 0, "smart_current_presentations": 0, "smart_replay_presentations": 0,
+             "smart_controller_seconds": 0.,
              "current_loss_sum": 0., "objective_sum": 0., "sparse_loss_sum": 0.,
              "elapsed_seconds": 0.}
     completed = stopped_early = False
@@ -183,6 +237,19 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
         last_validation_signature = checkpoint.get("last_validation_signature")
         completed = checkpoint.get("completed", False)
         stopped_early = checkpoint.get("stopped_early", False)
+        early_stopped = checkpoint.get("early_stopped", False)
+        best_epoch = checkpoint.get("best_epoch")
+        stream_position = checkpoint.get("stream_position", 0)
+        saved_extra = checkpoint.get("admission_memory_states", [])
+        if len(saved_extra) != len(extra_memories):
+            raise ValueError("Checkpoint admission-memory count differs")
+        for extra, state in zip(extra_memories, saved_extra):
+            extra.load_state_dict(state)
+            rebind_memory(extra, Path(config["data"]["root"]))
+        if controller is not None:
+            controller.load_state_dict(checkpoint["smart_controller"])
+        elif checkpoint.get("smart_controller") is not None:
+            raise ValueError("Checkpoint has Smart controller state for a different method")
         if best_score is not None and not best_path.is_file():
             raise ValueError("Resume requires the associated best.pt checkpoint")
     elif last_path.exists() or best_path.exists():
@@ -248,7 +315,11 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
                 "selection_score": current_validation["selection_score"] if current_validation else None,
                 "validation": current_validation, "last_validation": last_validation,
                 "last_validation_signature": last_validation_signature,
-                "completed": finished, "stopped_early": stopped_early}
+                "completed": finished, "stopped_early": stopped_early,
+                "early_stopped": early_stopped, "best_epoch": best_epoch,
+                "stream_position": stream_position,
+                "admission_memory_states": [portable_memory_state(extra) for extra in extra_memories],
+                "smart_controller": controller.state_dict() if controller is not None else None}
         # Selection checkpoints are also used for inference and source warmup
         # branching; only last.pt needs full Adam moments and pending gradients.
         if resumable:
@@ -256,7 +327,7 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
         return result
 
     def validate():
-        nonlocal best_score, last_validation, last_validation_signature
+        nonlocal best_score, best_epoch, last_validation, last_validation_signature
         current_signature = signature()
         if last_validation_signature == current_signature:
             return
@@ -272,7 +343,96 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
         last_validation_signature = current_signature
         if best_score is None or score > best_score:
             best_score = score
+            best_epoch = epoch + 1 if stats["current_batches"] else 0
             atomic_checkpoint(best_path, snapshot(resumable=False))
+
+    def hook(event):
+        if on_checkpoint is not None:
+            on_checkpoint(event, {"directory": directory, "epoch": epoch, "completed": completed,
+                                  "best_score": best_score, "best_epoch": best_epoch})
+
+    def admit(current_records, new_positions, historical_logits, inputs):
+        keys = None
+        targets = [memory] + extra_memories
+        if new_positions and any(target.capacity for target in targets):
+            # Frozen keys use the original pretrained encoder, never
+            # the updated classifier or query labels.
+            key_inputs = {key: value[new_positions] for key, value in inputs.items()}
+            # Query keys in prediction use float32 too. Training
+            # autocast must not change the fixed retrieval geometry.
+            with torch.no_grad(), torch.autocast(device.type, enabled=False):
+                keys = retrieval_model.encode(key_inputs).detach().float().cpu()
+            stats["retrieval_presentations"] += len(new_positions)
+        return keys
+
+    def store(current_records, new_positions, historical_logits, keys):
+        for offset, position in enumerate(new_positions):
+            record = current_records[position]
+            key = None if keys is None else keys[offset]
+            memory.add(record, historical_logits[position], key)
+            for extra in extra_memories:
+                extra.add(record, historical_logits[position], key)
+            admitted.add(_example_id(record))
+        stats["new_examples"] += len(new_positions)
+
+    def smart_update(order):
+        """One adaptive Smart logical batch; returns current examples consumed."""
+        nonlocal stream_position
+        current_count, replay_count = controller.allocate(len(records) - stream_position, len(memory))
+        selected = order[stream_position:stream_position + current_count]
+        current_records = [records[index] for index in selected]
+        new_positions = [i for i, record in enumerate(current_records)
+                         if epoch == 0 and _example_id(record) not in admitted]
+        total = current_count + replay_count
+        layer = final_layer(model)
+        model.train()
+        optimizer.zero_grad()
+        inputs, labels = batch(current_records)
+        with autocast():
+            logits = model(inputs)
+            current_loss = F.cross_entropy(logits, labels)
+        historical_logits = logits.detach().float().cpu()
+        # One unweighted joint mean CE over all ``total`` windows of the update.
+        current_value = backward(current_loss * (current_count / total))
+        controller_started = time.perf_counter()
+        after_current = flat_gradient(layer)
+        g_current = None if after_current is None else after_current * (total / current_count)
+        stats["smart_controller_seconds"] += time.perf_counter() - controller_started
+        objective_value = current_value
+        g_memory = None
+        if replay_count:
+            entries = memory.sample(replay_count)
+            for start in range(0, len(entries), replay_microbatch):
+                portion = entries[start:start + replay_microbatch]
+                replay_inputs, replay_labels = batch([entry.record for entry in portion])
+                with autocast():
+                    loss = F.cross_entropy(model(replay_inputs), replay_labels) * (len(portion) / total)
+                objective_value += backward(loss)
+            controller_started = time.perf_counter()
+            after_memory = flat_gradient(layer)
+            if after_memory is not None:
+                baseline = after_current if after_current is not None else torch.zeros_like(after_memory)
+                g_memory = (after_memory - baseline) * (total / replay_count)
+            stats["smart_controller_seconds"] += time.perf_counter() - controller_started
+            stats["label_replay_presentations"] += len(entries)
+            stats["replay_presentations"] += len(entries)
+            stats["smart_replay_presentations"] += len(entries)
+        controller.observe(g_current, g_memory)
+        keys = admit(current_records, new_positions, historical_logits, inputs)
+        optimizer.step()
+        store(current_records, new_positions, historical_logits, keys)
+        stream_position += current_count
+        consumed = epoch * len(records) + stream_position
+        controller_started = time.perf_counter()
+        controller.after_update(current_count, replay_count, consumed,
+                                optimizer.current_lr() / training["lr"])
+        stats["smart_controller_seconds"] += time.perf_counter() - controller_started
+        stats["smart_updates"] += 1
+        stats["smart_current_presentations"] += current_count
+        stats["current_batches"] += 1
+        stats["current_presentations"] += current_count
+        stats["current_loss_sum"] += current_value
+        stats["objective_sum"] += objective_value
 
     def sparse_replay():
         entries = memory.sample(sparse_size)
@@ -298,9 +458,19 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
     if not completed:
         if training.get("validate_initial", False) and not stats["current_batches"]:
             validate()
-        while epoch < epochs:
+        # A durable early-stop decision (saved in last.pt) ends training on
+        # resume: no further updates, only the completion bookkeeping.
+        while epoch < epochs and not early_stopped:
+            optimizer.set_lr_factor(scheduled_lr_factor(schedule, epoch))
             order = _permutation(len(records), config["seed"], stage, epoch)
-            while batch_cursor < batch_count:
+            while controller is not None and stream_position < len(records):
+                if max_steps is not None and stats["current_batches"] >= max_steps:
+                    stopped_early = True
+                    break
+                smart_update(order)
+                if stats["current_batches"] % checkpoint_every == 0:
+                    atomic_checkpoint(last_path, snapshot())
+            while controller is None and batch_cursor < batch_count:
                 if max_steps is not None and stats["current_batches"] >= max_steps:
                     stopped_early = True
                     break
@@ -357,30 +527,16 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
                         replay_inputs, replay_labels = batch([entry.record for entry in portion])
                         with autocast():
                             loss = F.cross_entropy(model(replay_inputs), replay_labels)
-                            if method == "derpp":
-                                loss = beta * loss
+                            loss = loss * (beta if method == "derpp" else replay_weight)
                             loss = loss * (len(portion) / len(label_entries))
                         objective_value += backward(loss)
                     stats["label_replay_presentations"] += len(label_entries)
                     stats["replay_presentations"] += len(label_entries)
-                keys = None
-                if new_positions and memory.capacity:
-                    # Frozen keys use the original pretrained encoder, never
-                    # the updated classifier or query labels.
-                    key_inputs = {key: value[new_positions] for key, value in inputs.items()}
-                    # Query keys in prediction use float32 too. Training
-                    # autocast must not change the fixed retrieval geometry.
-                    with torch.no_grad(), torch.autocast(device.type, enabled=False):
-                        keys = retrieval_model.encode(key_inputs).detach().float().cpu()
-                    stats["retrieval_presentations"] += len(new_positions)
+                keys = admit(current_records, new_positions, historical_logits, inputs)
                 optimizer.step()
                 previous_new = stats["new_examples"]
-                for offset, position in enumerate(new_positions):
-                    record = current_records[position]
-                    memory.add(record, historical_logits[position], None if keys is None else keys[offset])
-                    admitted.add(_example_id(record))
-                stats["new_examples"] += len(new_positions)
-                if method in {"sparse_replay", "mbpa", "mbpa_random"}:
+                store(current_records, new_positions, historical_logits, keys)
+                if method in SPARSE_METHODS:
                     crossed = stats["new_examples"] // sparse_frequency - previous_new // sparse_frequency
                     for _ in range(crossed):
                         sparse_replay()
@@ -400,12 +556,19 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
                 optimizer.flush()
             validate()
             epoch += 1
-            batch_cursor = 0
+            batch_cursor = stream_position = 0
+            if (stopping is not None and epoch >= stopping["min_epochs"]
+                    and epoch - (best_epoch or 0) >= stopping["patience"]):
+                early_stopped = True
             atomic_checkpoint(last_path, snapshot())
+            hook("epoch_end")
+            if early_stopped:
+                break
         optimizer.flush()
         validate()
         completed = True
         atomic_checkpoint(last_path, snapshot(finished=True))
+        hook("complete")
     if best_score is None:
         raise RuntimeError("Stage finished without a validation selection checkpoint")
     stats["optimizer"] = optimizer.statistics()
@@ -414,4 +577,6 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
     return {"best_checkpoint": str(best_path), "last_checkpoint": str(last_path),
             "best_score": best_score, "training_stats": stats,
             "stopped_early": stopped_early, "completed": completed,
+            "early_stopped": early_stopped, "best_epoch": best_epoch, "epochs_completed": epoch,
+            "smart_controller": controller.state_dict() if controller is not None else None,
             "live_state": "last", "validation": last_validation}

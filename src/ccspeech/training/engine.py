@@ -100,6 +100,7 @@ def audit_split_separation(train: dict, validation: dict, speech: bool) -> None:
 
 def compact_report(report: dict) -> dict:
     return {'selection_score': report['selection_score'],
+            'selection_metric': report.get('selection_metric', 'accuracy'),
             'domains': {domain: {key: value for key, value in item.items()
                                if key not in {'records', 'probabilities', 'participant_records', 'participant_probabilities'}}
                         for domain, item in report['domains'].items()}}

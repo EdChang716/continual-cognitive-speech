@@ -15,7 +15,7 @@ class TimescaleOptimizer:
     def __init__(self, fast_parameters, slow_parameters, *, lr: float = 3e-5,
                  slow_lr: float | None = None, slow_interval: int = 1,
                  head_interval: int = 1, weight_decay: float = 0.0,
-                 max_grad_norm: float | None = 1.0):
+                 max_grad_norm: float | None = 1.0, clip_scope: str = "group"):
         self.fast_parameters = [p for p in fast_parameters if p.requires_grad]
         self.slow_parameters = [p for p in slow_parameters if p.requires_grad]
         if any(value < 1 or int(value) != value for value in (slow_interval, head_interval)):
@@ -24,6 +24,13 @@ class TimescaleOptimizer:
             raise ValueError("No trainable parameters")
         if {id(p) for p in self.fast_parameters} & {id(p) for p in self.slow_parameters}:
             raise ValueError("Fast and slow parameter groups overlap")
+        if clip_scope not in {"group", "global"}:
+            raise ValueError("clip_scope must be group or global")
+        if clip_scope == "global" and (slow_interval != 1 or head_interval != 1):
+            raise ValueError("Global gradient clipping requires one common update per batch")
+        # "global" clips ONE norm over every trainable parameter (ordinary
+        # single-optimizer semantics); "group" is the legacy per-group clip.
+        self.clip_scope = clip_scope
         self.slow_interval = int(slow_interval)
         self.head_interval = int(head_interval)
         self.max_grad_norm = max_grad_norm
@@ -35,6 +42,23 @@ class TimescaleOptimizer:
         self.pending_batches = 0
         self.pending_fast_batches = 0
         self.fast_steps = self.slow_steps = self.batches = 0
+        self.initial_lrs = [[group["lr"] for group in optimizer.param_groups]
+                            if optimizer is not None else None for optimizer in (self.fast, self.slow)]
+        self.lr_factor = 1.0
+
+    def set_lr_factor(self, factor: float) -> None:
+        """Apply a schedule multiplier to the initial LR of every group."""
+        if not factor > 0:
+            raise ValueError("Learning-rate factor must be positive")
+        self.lr_factor = float(factor)
+        for optimizer, initial in zip((self.fast, self.slow), self.initial_lrs):
+            if optimizer is not None:
+                for group, value in zip(optimizer.param_groups, initial):
+                    group["lr"] = value * self.lr_factor
+
+    def current_lr(self) -> float:
+        owner = self.fast if self.fast is not None else self.slow
+        return float(owner.param_groups[0]["lr"])
 
     def zero_grad(self, set_to_none: bool = True) -> None:
         for optimizer in (self.fast, self.slow):
@@ -43,6 +67,18 @@ class TimescaleOptimizer:
 
     def step(self) -> None:
         self.batches += 1
+        if self.clip_scope == "global":
+            parameters = self.fast_parameters + self.slow_parameters
+            if self.max_grad_norm is not None:
+                torch.nn.utils.clip_grad_norm_(parameters, self.max_grad_norm)
+            for optimizer in (self.fast, self.slow):
+                if optimizer is not None:
+                    optimizer.step()
+            if self.fast is not None:
+                self.fast_steps += 1
+            if self.slow is not None:
+                self.slow_steps += 1
+            return
         if self.fast is not None:
             for i, parameter in enumerate(self.fast_parameters):
                 if parameter.grad is not None:
@@ -96,7 +132,8 @@ class TimescaleOptimizer:
         return {"gradient_batches": self.batches, "fast_optimizer_steps": self.fast_steps,
                 "slow_optimizer_steps": self.slow_steps, "slow_interval": self.slow_interval,
                 "head_interval": self.head_interval, "pending_slow_batches": self.pending_batches,
-                "pending_fast_batches": self.pending_fast_batches}
+                "pending_fast_batches": self.pending_fast_batches, "clip_scope": self.clip_scope,
+                "lr_factor": self.lr_factor}
 
     def state_dict(self) -> dict:
         return {"fast": self.fast.state_dict() if self.fast is not None else None,
@@ -106,6 +143,8 @@ class TimescaleOptimizer:
                 "pending_batches": self.pending_batches, **self.statistics()}
 
     def load_state_dict(self, state: dict) -> None:
+        if state.get("clip_scope", "group") != self.clip_scope:
+            raise ValueError("Checkpoint gradient clipping scope differs")
         if (state["slow_interval"] != self.slow_interval or state["head_interval"] != self.head_interval
                 or len(state["pending"]) != len(self.slow_parameters)
                 or len(state["pending_fast"]) != len(self.fast_parameters)):
@@ -125,3 +164,5 @@ class TimescaleOptimizer:
         self.batches = int(state["gradient_batches"])
         self.fast_steps = int(state["fast_optimizer_steps"])
         self.slow_steps = int(state["slow_optimizer_steps"])
+        # Optimizer state_dict already restores each group's scheduled LR.
+        self.lr_factor = float(state.get("lr_factor", 1.0))

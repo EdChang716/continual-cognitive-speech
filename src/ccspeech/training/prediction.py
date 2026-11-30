@@ -229,8 +229,13 @@ def predict_records(model, retrieval_model, collator, records: list[dict], memor
 
 def evaluate_domains(model, retrieval_model, collator, records_by_domain: dict,
                      memory, config: dict, *, method: str | None = None,
-                     include_intervals: bool = False) -> dict:
-    """Evaluate each cohort and select by equal-domain mean accuracy."""
+                     include_intervals: bool = False, selection_metric: str = "accuracy") -> dict:
+    """Evaluate each cohort; select by the equal-domain mean of one metric.
+
+    Speech metrics are participant-level. The v2 runner uses ``macro_f1``.
+    """
+    if selection_metric not in {"accuracy", "macro_f1"}:
+        raise ValueError("selection_metric must be accuracy or macro_f1")
     if not records_by_domain:
         raise ValueError("Domain evaluation requires at least one domain")
     reports = {}
@@ -240,5 +245,5 @@ def evaluate_domains(model, retrieval_model, collator, records_by_domain: dict,
         if "accuracy" not in report["metrics"]:
             raise ValueError("Domain evaluation requires scoring labels; use predict_records for unlabeled inference")
         reports[domain] = report
-    return {"selection_score": float(np.mean([report["metrics"]["accuracy"] for report in reports.values()])),
-            "domains": reports}
+    return {"selection_score": float(np.mean([report["metrics"][selection_metric] for report in reports.values()])),
+            "selection_metric": selection_metric, "domains": reports}
