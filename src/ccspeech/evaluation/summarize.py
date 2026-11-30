@@ -41,10 +41,20 @@ def summarize(root: Path, output: Path, split: str = 'validation') -> dict:
                'method': config['method'], 'order': '->'.join(config['domains']), 'seed': config['seed'],
                'updates': config['updates']['policy'], 'placement': config['updates'].get('placement', 'all'),
                'memory_capacity': result.get('memory', {}).get('capacity', 0 if config['method'] in {'joint', 'separate'} else config['memory']['capacity']),
+               'memory_capacity_fraction': config['memory'].get('capacity_fraction'),
+               'memory_source_training_windows': config['memory'].get('capacity_resolved_source_count'),
+               'memory_source_entries': result.get('memory', {}).get('domain_counts', {}).get(config['domains'][0]),
+               'memory_target_entries': result.get('memory', {}).get('domain_counts', {}).get(config['domains'][1]),
+               'memory_participants': result.get('memory', {}).get('participant_coverage'),
                'smoke': result.get('smoke', False),
                'head_interval': config['timescales']['head_interval'], 'encoder_interval': config['timescales']['encoder_interval'],
                'domain_average_accuracy': final['selection_score'], 'wall_seconds': result['wall_seconds'],
                'forgetting': continual.get('mean_forgetting')}
+        stats = result.get('training_stats', {})
+        for key in ('current_presentations', 'label_replay_presentations', 'distill_presentations', 'replay_presentations'):
+            row[key] = stats.get(key)
+        current = stats.get('current_presentations')
+        row['replay_to_current_presentations_ratio'] = stats.get('replay_presentations', 0) / current if current else None
         for domain, report in final['domains'].items():
             for key in ('accuracy', 'macro_f1', 'balanced_accuracy', 'auroc', 'n'):
                 row[f'{domain}_{key}'] = report['metrics'][key]
@@ -53,11 +63,16 @@ def summarize(root: Path, output: Path, split: str = 'validation') -> dict:
         groups[group].append(row)
     _write(output, rows)
     aggregated = []
-    metadata_keys = {'phase', 'method', 'order', 'updates', 'placement', 'memory_capacity', 'smoke', 'head_interval', 'encoder_interval'}
+    metadata_keys = {'phase', 'method', 'order', 'updates', 'placement', 'memory_capacity',
+                     'memory_capacity_fraction', 'memory_source_training_windows',
+                     'smoke', 'head_interval', 'encoder_interval'}
     for group, values in groups.items():
         if len({row['seed'] for row in values}) != len(values):
             raise ValueError('Duplicate seeds in one scientific configuration; avoid combining copied run directories')
         entry = {'group': group, 'seeds': len(values), 'seed_ids': ','.join(str(row['seed']) for row in values)}
+        observed = {row['seed'] for row in values}
+        entry['complete_seeds_42_43_44'] = observed == {42, 43, 44}
+        entry['missing_seeds_42_43_44'] = ','.join(map(str, sorted({42, 43, 44} - observed)))
         entry.update({key: values[0][key] for key in metadata_keys})
         for key in values[0]:
             if key in metadata_keys | {'seed', 'run', 'group', 'split'}:

@@ -101,6 +101,98 @@ class ReservoirMemory:
         indices = torch.argsort(distances, stable=True)[:min(count, len(self.entries))]
         return [self.entries[int(i)] for i in indices]
 
+    def smart_sample(self, count: int, *, candidate_pool_size: int = 32) -> tuple[list[MemoryEntry], dict]:
+        """Select replay from a class-stratified candidate pool of stored keys.
+
+        This is an experimental balanced/diverse sampling heuristic, not MIR
+        or another paper's algorithm. Reservoir admission is unchanged. All
+        work uses CPU keys from the fixed pretrained encoder; no query, model
+        predictions, gradients, or validation/test records enter selection.
+
+        First sample a bounded, approximately class-balanced pool without
+        replacement. Then select the least represented available class, using
+        the replay RNG to break class ties. Within that class prefer a person
+        not yet selected. Choose its centroid representative first and use
+        farthest-first selection for subsequent items of the same class.
+        Participant uniqueness is a preference within the selected class, not
+        an absolute guarantee when it conflicts with class balance. Text
+        examples without participant IDs are treated as distinct individuals.
+
+        The existing replay RNG is checkpointed and isolated from admission
+        and query-local evaluation. No additional resumable state is needed.
+        """
+        for name, value in (("count", count), ("candidate_pool_size", candidate_pool_size)):
+            minimum = 0 if name == "count" else 1
+            if not isinstance(value, Integral) or isinstance(value, bool) or value < minimum:
+                raise ValueError(f"{name} must be {'nonnegative' if name == 'count' else 'positive'} integer")
+        if candidate_pool_size < count:
+            raise ValueError("Smart candidate pool must be at least the requested replay count")
+        stats = {"candidate_count": 0, "selected_count": 0, "participant_repeats": 0,
+                 "candidate_classes": 0, "selected_classes": 0}
+        if not count or not self.entries:
+            return [], stats
+        if any(entry.record.get("split") != "train" for entry in self.entries):
+            raise ValueError("Smart replay requires training records only")
+        if any(entry.key is None for entry in self.entries):
+            raise ValueError("Smart replay requires a fixed key for every memory entry")
+        shapes = {tuple(entry.key.shape) for entry in self.entries}
+        if len(shapes) != 1:
+            raise ValueError("Smart replay key dimensions differ")
+        labels = [entry.record["label"] for entry in self.entries]
+        if any(not isinstance(label, Integral) or isinstance(label, bool) for label in labels):
+            raise ValueError("Smart replay requires integer training labels")
+        groups = {label: [i for i, value in enumerate(labels) if value == label]
+                  for label in sorted(set(labels))}
+        for indices in groups.values():
+            self.replay_rng.shuffle(indices)
+        pool, pool_counts = [], {label: 0 for label in groups}
+        while len(pool) < min(candidate_pool_size, len(self.entries)):
+            available = [label for label, indices in groups.items() if indices]
+            smallest = min(pool_counts[label] for label in available)
+            label = self.replay_rng.choice([label for label in available if pool_counts[label] == smallest])
+            pool.append(groups[label].pop())
+            pool_counts[label] += 1
+        # Unit-normalized keys remove arbitrary encoder-vector magnitude from
+        # this diversity heuristic; MbPA's separate Euclidean retrieval stays
+        # unchanged. Zero vectors are valid and resolved by candidate order.
+        keys = torch.nn.functional.normalize(torch.stack([self.entries[i].key for i in pool]), dim=1)
+        pool_labels = [labels[i] for i in pool]
+        centers = {label: keys[[i for i, value in enumerate(pool_labels) if value == label]].mean(dim=0)
+                   for label in set(pool_labels)}
+        selected, used_people = [], set()
+        selected_counts = {label: 0 for label in centers}
+
+        def person(position):
+            entry = self.entries[pool[position]]
+            value = entry.record.get("participant_id")
+            # Distinct namespaces avoid collisions between a participant ID
+            # and a text/example ID with the same spelling.
+            return ("participant", str(value)) if value not in (None, "") else ("example", entry.example_id)
+
+        while len(selected) < min(count, len(pool)):
+            remaining = [i for i in range(len(pool)) if i not in selected]
+            available = sorted({pool_labels[i] for i in remaining})
+            smallest = min(selected_counts[label] for label in available)
+            label = self.replay_rng.choice([label for label in available if selected_counts[label] == smallest])
+            candidates = [i for i in remaining if pool_labels[i] == label]
+            unused = [i for i in candidates if person(i) not in used_people]
+            candidates = unused or candidates
+            same_class = [i for i in selected if pool_labels[i] == label]
+            if same_class:
+                distances = (keys[candidates, None, :] - keys[same_class][None, :, :]).square().sum(dim=2)
+                chosen = candidates[int(torch.argmax(distances.min(dim=1).values))]
+            else:
+                distances = (keys[candidates] - centers[label]).square().sum(dim=1)
+                chosen = candidates[int(torch.argmin(distances))]
+            selected.append(chosen)
+            used_people.add(person(chosen))
+            selected_counts[label] += 1
+        stats.update(candidate_count=len(pool), selected_count=len(selected),
+                     participant_repeats=len(selected) - len(used_people),
+                     candidate_classes=len(centers),
+                     selected_classes=sum(value > 0 for value in selected_counts.values()))
+        return [self.entries[pool[i]] for i in selected], stats
+
     def statistics(self) -> dict:
         vector_bytes = sum(t.numel() * t.element_size() for e in self.entries
                            for t in (e.logits, e.key) if t is not None)

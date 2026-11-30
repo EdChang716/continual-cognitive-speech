@@ -17,9 +17,10 @@ from ccspeech.evaluation.metrics import continual_summary, paired_bootstrap_chan
 from ccspeech.methods.memory import ReservoirMemory
 from ccspeech.models import build_model, configure_updates
 from .config import base_config, canonical_hash, semantic_config, validate_config
+from .budgets import resolve_memory_capacity
 from .data import load_records, make_collator
 from .state import (atomic_json, exclusive_run, read_checkpoint, rebind_memory,
-                    seed_everything)
+                    seed_everything, rng_state, restore_rng)
 from .suites import run_name
 
 
@@ -143,6 +144,8 @@ def _initial_models(config: dict, device: torch.device):
     seed_everything(config['seed'])
     torch.set_num_threads(config.get('runtime', {}).get('num_threads', 4))
     model = build_model(config['model'], 2 if config['phase'] == 'speech' else 5)
+    if config['method'] in {'joint', 'separate'}:
+        return model.to(device), None, make_collator(config['model'], config['training']['max_length'])
     retrieval = deepcopy(model)
     retrieval.requires_grad_(False)
     retrieval.eval()
@@ -201,11 +204,14 @@ def run_experiment(config: dict, *, output_root: Path = Path('runs'), resume: bo
     from .prediction import evaluate_domains
     validate_config(config)
     device = _device(config)
+    fingerprint = data_fingerprint(config)
+    train, validation = load_split(config, 'train'), load_split(config, 'validation')
+    audit_split_separation(train, validation, config['phase'] == 'speech')
+    config = resolve_memory_capacity(config, train)
     root = output_root.resolve()
     output = root / run_name(config)
     started = time.perf_counter()
     with exclusive_run(output):
-        fingerprint = data_fingerprint(config)
         if (output / 'result.json').is_file():
             import json
             old = json.loads((output / 'result.json').read_text())
@@ -215,8 +221,6 @@ def run_experiment(config: dict, *, output_root: Path = Path('runs'), resume: bo
             return output
         if (output / 'run.json').exists() and not resume:
             raise FileExistsError(f'Incomplete run exists: {output}; use --resume')
-        train, validation = load_split(config, 'train'), load_split(config, 'validation')
-        audit_split_separation(train, validation, config['phase'] == 'speech')
         model, retrieval, collator = _initial_models(config, device)
         metadata = {'schema_version': 1, 'config': config, 'config_hash': canonical_hash(semantic_config(config)),
                     'data_fingerprint': fingerprint, 'model': model.metadata(), 'environment': _environment(),
@@ -250,6 +254,7 @@ def run_experiment(config: dict, *, output_root: Path = Path('runs'), resume: bo
                                               source_config, method='sequential')))
                     atomic_json(source_dir / 'complete.json', {'best_checkpoint': 'best.pt',
                                 'best_score': summary['best_score'], 'data_fingerprint': fingerprint,
+                                'environment': _environment(),
                                 'training_stats': summary['training_stats']})
                 _restore(model, memory, source_dir / 'best.pt', config['data']['root'])
             # All adaptation policies branch from the SAME already-trained head.
@@ -283,7 +288,9 @@ def run_experiment(config: dict, *, output_root: Path = Path('runs'), resume: bo
                       'continual': continual_summary(scores, config['domains']), 'updates': update_stats,
                       'training_stats': stage['training_stats'], 'memory': _memory_cost(memory, config['phase'])}
             import json
-            result['source_training_stats'] = json.loads((source_dir / 'complete.json').read_text()).get('training_stats')
+            source_record = json.loads((source_dir / 'complete.json').read_text())
+            result['source_training_stats'] = source_record.get('training_stats')
+            result['source_training_environment'] = source_record.get('environment')
         result.update(schema_version=1, config_hash=metadata['config_hash'], data_fingerprint=fingerprint,
                       config=config, smoke=bool(config.get('runtime', {}).get('smoke')),
                       wall_seconds=time.perf_counter()-started)
@@ -297,12 +304,17 @@ def _run_reference(config, model, retrieval, collator, train, validation, output
     from .prediction import evaluate_domains
     device = next(model.parameters()).device
     is_joint = config['method'] == 'joint'
+    initial_state = None if is_joint else {name: value.detach().cpu().clone()
+                                          for name, value in model.state_dict().items()}
+    initial_rng = None if is_joint else rng_state()
     groups = {'joint': [row for domain in config['domains'] for row in train[domain]]} if is_joint else train
-    reports, checkpoints, costs = {}, {}, {}
+    reports, checkpoints, costs, reference_matrix = {}, {}, {}, {}
     for index, (name, records) in enumerate(groups.items()):
         if index:
-            # Same pretrained weights and head seed for independent language models.
-            model, retrieval, collator = _initial_models(config, device)
+            # Reset this same GPU model to the exact original initialization.
+            # Holding a second full model on the GPU is unnecessary for references.
+            model.load_state_dict(initial_state, strict=True)
+            restore_rng(initial_rng)
         configure_updates(model, {'policy': 'full'})
         retrieval = None
         memory = ReservoirMemory(0, config['seed'])
@@ -315,13 +327,17 @@ def _run_reference(config, model, retrieval, collator, train, validation, output
                             validate_fn=lambda m, b: compact_report(evaluate_domains(
                                 m, retrieval, collator, selected_validation, b, config, method='sequential')))
         _restore(model, memory, Path(stage['best_checkpoint']), config['data']['root'])
-        result = evaluate_domains(model, retrieval, collator, selected_validation, memory, config, method='sequential')
+        # Select each independent model only on its own domain, but report
+        # both domains to expose zero-shot cross-cohort generalization.
+        result = evaluate_domains(model, retrieval, collator, validation, memory, config, method='sequential')
         _save_predictions(output / 'validation' / name, result)
-        reports.update(result['domains'])
+        reference_matrix[name] = compact_report(result)
+        reports.update(result['domains'] if is_joint else {name: result['domains'][name]})
         checkpoints[name] = str(Path(stage['best_checkpoint']).relative_to(output))
         costs[name] = stage['training_stats']
     combined = {'selection_score': float(np.mean([r['metrics']['accuracy'] for r in reports.values()])), 'domains': reports}
     return {'checkpoints': checkpoints, 'validation': {'final': compact_report(combined)},
+            'reference_matrix': reference_matrix,
             'training_stats': costs, 'reference': config['method'],
             'reference_budget_note': 'Joint sees the union for target_epochs; separate trains each domain independently. Reference costs are reported, not assumed equal.'}
 
@@ -352,16 +368,18 @@ def final_test(run_directory: Path, *, data_root: str | None = None, device: str
         model, retrieval, collator = _initial_models(config, _device(config))
         reports = {}
         if config['method'] in {'joint', 'separate'}:
+            reference_matrix = {}
             for name, relative in result['checkpoints'].items():
                 configure_updates(model, {'policy': 'full'})
                 memory = ReservoirMemory(0, config['seed'])
                 _restore(model, memory, output / relative, config['data']['root'])
-                subset = test if name == 'joint' else {name: test[name]}
-                report = evaluate_domains(model, retrieval, collator, subset, memory, config,
+                report = evaluate_domains(model, retrieval, collator, test, memory, config,
                                           method='sequential', include_intervals=True)
-                reports.update(report['domains'])
+                reference_matrix[name] = compact_report(report)
+                _save_predictions(output / 'test' / name, report)
+                reports.update(report['domains'] if name == 'joint' else {name: report['domains'][name]})
             final = {'selection_score': float(np.mean([r['metrics']['accuracy'] for r in reports.values()])), 'domains': reports}
-            report = {'final': compact_report(final)}
+            report = {'final': compact_report(final), 'reference_matrix': reference_matrix}
             _save_predictions(output / 'test' / 'final', final)
         else:
             memory = ReservoirMemory(config['memory']['capacity'], config['seed'])

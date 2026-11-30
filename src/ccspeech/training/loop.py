@@ -70,7 +70,7 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
     enter reservoir memory once, on epoch zero, with their pre-update logits.
     Sparse replay thresholds count these unique examples, not repeated epochs.
     """
-    if method not in {"sequential", "er", "derpp", "sparse_replay", "mbpa", "mbpa_random"}:
+    if method not in {"sequential", "er", "smart_er", "derpp", "sparse_replay", "mbpa", "mbpa_random"}:
         raise ValueError(f"Unknown stage method: {method}")
     if type(epochs) is not int or epochs < 1:
         raise ValueError("epochs must be a positive integer")
@@ -98,6 +98,7 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
         if type(max_steps) is not int or max_steps < 1:
             raise ValueError("max_steps_per_stage must be positive")
     replay_size = memory_config.get("replay_batch_size", batch_size)
+    smart_pool_size = memory_config.get("smart_candidate_pool", 32)
     sparse_frequency = memory_config.get("sparse_frequency", 10000)
     sparse_size = memory_config.get("sparse_batch_size", 100)
     sparse_microbatch = memory_config.get("sparse_microbatch_size", batch_size)
@@ -105,6 +106,8 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
                         ("sparse_batch_size", sparse_size), ("sparse_microbatch_size", sparse_microbatch)):
         if type(value) is not int or value < 1:
             raise ValueError(f"{name} must be a positive integer")
+    if method == "smart_er" and (type(smart_pool_size) is not int or smart_pool_size < replay_size):
+        raise ValueError("smart_candidate_pool must be an integer at least replay_batch_size")
     alpha, beta = memory_config.get("alpha", .5), memory_config.get("beta", .5)
     if alpha < 0 or beta < 0:
         raise ValueError("DER++ coefficients must be nonnegative")
@@ -153,6 +156,9 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
              "replay_presentations": 0, "label_replay_presentations": 0,
              "distill_presentations": 0, "sparse_replay_presentations": 0,
              "sparse_replay_updates": 0, "retrieval_presentations": 0,
+             "smart_selection_calls": 0, "smart_selection_candidates": 0,
+             "smart_selection_selected": 0, "smart_selection_participant_repeats": 0,
+             "smart_selection_seconds": 0.,
              "current_loss_sum": 0., "objective_sum": 0., "sparse_loss_sum": 0.,
              "elapsed_seconds": 0.}
     completed = stopped_early = False
@@ -328,7 +334,17 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
                         stats["distill_presentations"] += len(distill_entries)
                         stats["replay_presentations"] += len(distill_entries)
                 else:
-                    label_entries = memory.sample(replay_size) if method == "er" else []
+                    if method == "smart_er":
+                        selection_started = time.perf_counter()
+                        label_entries, selection_stats = memory.smart_sample(
+                            replay_size, candidate_pool_size=smart_pool_size)
+                        stats["smart_selection_seconds"] += time.perf_counter() - selection_started
+                        stats["smart_selection_calls"] += 1
+                        stats["smart_selection_candidates"] += selection_stats["candidate_count"]
+                        stats["smart_selection_selected"] += selection_stats["selected_count"]
+                        stats["smart_selection_participant_repeats"] += selection_stats["participant_repeats"]
+                    else:
+                        label_entries = memory.sample(replay_size) if method == "er" else []
                 if label_entries:
                     replay_inputs, replay_labels = batch([entry.record for entry in label_entries])
                     with autocast():

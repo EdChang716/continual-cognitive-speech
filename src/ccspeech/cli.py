@@ -96,13 +96,16 @@ def main(argv=None) -> None:
     elif args.command == 'preflight':
         from .training.engine import _device, _initial_models, audit_split_separation, data_fingerprint, load_split
         from .models import configure_updates
+        from .training.budgets import resolve_memory_capacity
         config = _configuration(args)
         fingerprint = data_fingerprint(config)
         train, validation = load_split(config, 'train'), load_split(config, 'validation')
         audit_split_separation(train, validation, config['phase'] == 'speech')
+        config = resolve_memory_capacity(config, train)
         result = {'data_fingerprint': fingerprint, 'records': {split: {d: len(rows) for d, rows in domains.items()}
                   for split, domains in [('train', train), ('validation', validation)]},
-                  'test_labels_read': False, 'smoke': config.get('runtime', {}).get('smoke', False)}
+                  'test_labels_read': False, 'smoke': config.get('runtime', {}).get('smoke', False),
+                  'memory_budget': config['memory']}
         if args.load_model:
             model, _, _ = _initial_models(config, _device(config))
             result['model'] = model.metadata()

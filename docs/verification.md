@@ -1,5 +1,15 @@
 # Verification record
 
+## Prioritized speech campaign — 2026-11-30
+
+- **295 automated tests passed** in the pinned Python3.12 training environment. Coverage includes actual tiny BERT/Whisper training, smart representative replay and exact resume, percentage-budget validation, reference cross-language matrices, strict transfer-baseline matching, three-seed completeness, immutable plans, queue resume/deadline/disk admission, data-tampering rejection and measured-pilot provenance.
+- **144 full configurations across25 comparison groups** were generated and checked. Every group includes seeds42/43/44; every sequential group includes both English→Mandarin and Mandarin→English. Separate/joint references are not duplicated for reversed display order. The first24 configurations cover P0/P1; P2 raises the total to54.
+- **Five core cost-pilot configurations** were generated without training. The estimator correctly returned zero measured groups before any GPU evidence existed; no timing numbers were fabricated. Pilot cost tests use synthetic metadata, not measured GPU speed. Full GPU timing, CUDA peak memory and48hour completion remain unverified until the user's pod runs the pilots.
+- **The existing speech_v3 archive was freshly checksum-verified and restored** into a clean temporary directory. Real-data preflight matched pinned train/validation hashes and counts (train321English/371Mandarin, validation80/116), resolved10% English-source capacity to33, and read no test labels. Preprocessing, transcripts, participant splits and the private Drive archive are unchanged.
+- **Reference execution avoids unnecessary GPU model copies:** independent models reset to the same original weights/RNG and select on their own-language validation, then report both languages. Source-cache hardware/software provenance is recorded for timing verification. Target-transfer gain remains explicitly distinct from standardized FWT.
+
+The current workflow and literature-backed budget definitions are in [the speech experiment plan](speech_experiments.md); the executable handoff is [Claude on RunPod](claude_runpod_speech.md). No paid pod, full pretrained speech training or final research test evaluation was started during preparation.
+
 ## Speech v3 release — 2026-11-17
 
 - **203 automated tests passed** in the Python3.12 training environment, including the new conservative interval recovery, source/provenance corruption rejection, ASR cache/resume/error handling, v3 quarantine and complete-tail export, quality comparison and selective download tests. Existing tiny BERT/Whisper, continual-learning, resume and test-access tests remain included.

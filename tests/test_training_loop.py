@@ -74,7 +74,7 @@ def evaluator(collator, records, calls):
 
 
 @pytest.mark.parametrize("method,labels,distill,sparse", [
-    ("er", 8, 0, 0), ("derpp", 8, 8, 0),
+    ("er", 8, 0, 0), ("smart_er", 8, 0, 0), ("derpp", 8, 8, 0),
     ("sparse_replay", 6, 0, 2), ("mbpa", 6, 0, 2), ("mbpa_random", 6, 0, 2),
 ])
 def test_real_bert_replay_stages_and_exact_presentation_accounting(setup, tmp_path, method, labels, distill, sparse):
@@ -112,6 +112,13 @@ def test_real_bert_replay_stages_and_exact_presentation_accounting(setup, tmp_pa
     assert stats["cuda_peak_allocated_bytes"] is None
     assert stats["estimated_checkpoint_tensor_bytes"]["last"] > stats["estimated_checkpoint_tensor_bytes"]["best"]
     assert stats["checkpoint_disk_bytes"]["last"] > 0
+    if method == "smart_er":
+        assert stats["smart_selection_calls"] == 4
+        assert stats["smart_selection_selected"] == labels
+        assert stats["smart_selection_candidates"] >= labels
+        assert stats["smart_selection_seconds"] >= 0
+    else:
+        assert stats["smart_selection_calls"] == 0
 
 
 def test_source_memory_stores_prestep_predictions_once_across_epochs(setup, tmp_path):
@@ -169,13 +176,15 @@ def test_sparse_replay_control_has_identical_global_updates_to_mbpa(setup, tmp_p
     assert_tree_equal(results[0], results[1])
 
 
-def test_interrupted_resume_matches_uninterrupted_with_pending_timescale_gradients(setup, tmp_path, monkeypatch):
+@pytest.mark.parametrize("method", ["derpp", "smart_er"])
+def test_interrupted_resume_matches_uninterrupted_with_pending_timescale_gradients(setup, tmp_path, monkeypatch, method):
     config, base, retrieval, collator, current, old = setup
     config["model"]["random_config"].update(hidden_dropout_prob=.15, attention_probs_dropout_prob=.1)
     base = build_model(config["model"], 5)
     configure_updates(base, {"policy": "full"})
     retrieval = deepcopy(base).eval().requires_grad_(False)
     config["timescales"] = {"head_interval": 2, "encoder_interval": 3}
+    config["method"] = method
     memory_state = seeded_memory(base, retrieval, collator, old).state_dict()
 
     def fresh():
@@ -186,7 +195,7 @@ def test_interrupted_resume_matches_uninterrupted_with_pending_timescale_gradien
     uninterrupted, full_memory = fresh()
     seed_everything(81)
     full = loop.train_stage(uninterrupted, retrieval, collator, current, full_memory,
-                            config, tmp_path / "full", stage="target", epochs=2, method="derpp",
+                            config, tmp_path / "full", stage="target", epochs=2, method=method,
                             validate_fn=evaluator(collator, current, []))
     interrupted, partial_memory = fresh()
     save = loop.atomic_checkpoint
@@ -200,7 +209,7 @@ def test_interrupted_resume_matches_uninterrupted_with_pending_timescale_gradien
     seed_everything(81)
     with pytest.raises(RuntimeError, match="simulated"):
         loop.train_stage(interrupted, retrieval, collator, current, partial_memory,
-                         config, tmp_path / "resumed", stage="target", epochs=2, method="derpp",
+                         config, tmp_path / "resumed", stage="target", epochs=2, method=method,
                          validate_fn=evaluator(collator, current, []))
     partial = read_checkpoint(tmp_path / "resumed/last.pt")
     assert partial["optimizer_state"]["pending_batches"] == 1
@@ -214,7 +223,7 @@ def test_interrupted_resume_matches_uninterrupted_with_pending_timescale_gradien
     seed_everything(999)  # Checkpoint RNG, not this fresh process seed, must win.
     resumed = loop.train_stage(restored, retrieval, collator, current, resumed_memory,
                                relocated, tmp_path / "resumed", stage="target", epochs=2,
-                               method="derpp", validate_fn=evaluator(collator, current, []), resume=True)
+                               method=method, validate_fn=evaluator(collator, current, []), resume=True)
     assert_tree_equal(uninterrupted.state_dict(), restored.state_dict())
     assert_tree_equal(full_memory.state_dict(), resumed_memory.state_dict())
     full_checkpoint = read_checkpoint(Path(full["last_checkpoint"]))
@@ -227,7 +236,7 @@ def test_interrupted_resume_matches_uninterrupted_with_pending_timescale_gradien
     # Resume on a completed stage must neither update nor re-evaluate.
     resumed_again = loop.train_stage(restored, retrieval, collator, current, resumed_memory,
                                      relocated, tmp_path / "resumed", stage="target", epochs=2,
-                                     method="derpp", validate_fn=lambda *_: pytest.fail("duplicate validation"),
+                                     method=method, validate_fn=lambda *_: pytest.fail("duplicate validation"),
                                      resume=True)
     assert resumed_again["training_stats"]["current_batches"] == 4
 

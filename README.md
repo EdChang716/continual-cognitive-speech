@@ -2,11 +2,27 @@
 
 **Continual Adaptation for Multilingual Cognitive Speech Assessment** — Edward Chang's solo course project.
 
-Compare how bounded replay, historical predictions, query-local adaptation, and selective parameter updates balance learning a new domain with retaining an earlier domain. Phase 1 uses **Amazon ↔ Yelp five-star classification** with BERT. Phase 2 uses **English ↔ Mandarin normal cognition / mild cognitive impairment (MCI)** classification with a Whisper encoder. Both are domain-incremental tasks with unchanged label sets.
+The current project focuses on **English ↔ Mandarin normal cognition / mild cognitive impairment (MCI)** classification with a Whisper encoder. Compare bounded replay, historical predictions, query-local adaptation and selective parameter updates under domain-incremental learning. Amazon ↔ Yelp review classification remains an optional later extension; it is not a prerequisite for speech experiments.
 
-**Implemented:** data download/restore, training-ready speech windows and matched ASR text, ER/DER++/MbPA++-style experiments, baselines, LoRA/module/frequency ablations, resumable training, validation selection, and separate final-test evaluation. 203 tests pass, including actual tiny BERT and Whisper models; a real pretrained BERT CPU pilot also passed. Speech v3 includes completed local Whisper re-transcription and quality comparisons. Full pretrained classifier GPU experiments and research results have not yet been run. See [verification](docs/verification.md). This is a controlled adaptation of the papers, not reproduction of their published benchmark scores or a full Nested Learning/HOPE implementation.
+**Implemented:** data download/restore, training-ready speech windows and matched ASR text, ER/DER++/MbPA++-style experiments, smart replay, baselines, LoRA/module/frequency ablations, percentage memory budgets, measured pilot planning, resumable priority execution, validation selection, and separate final-test evaluation. **295 tests pass**, including actual tiny BERT and Whisper models; a real pretrained BERT CPU pilot also passed. Speech v3 includes completed local Whisper re-transcription and quality comparisons. Full pretrained classifier GPU experiments and research results have not yet been run. See [verification](docs/verification.md). This is a controlled adaptation of the papers, not reproduction of their published benchmark scores or a full Nested Learning/HOPE implementation.
 
 **Start with the speech experiments**, following the instructor's feedback: finish English-only, Mandarin-only, both sequential orders, joint training, and the module/memory ablations before moving to review text. The text implementation and data remain available for the second stage.
+
+## Current speech campaign
+
+The [experiment plan](docs/speech_experiments.md) prepares **144 full configurations, each comparison with seeds42/43/44**, in a strict priority order. First finish independent English/Mandarin models, joint training and both directions of sequential/ER/DER++ (**24 configurations**); then module/placement ablations (**54 cumulative**), smart replay (**60**), cost-gated MbPA controls, memory-capacity sweeps and optional update frequencies. Independent-language models also report a cross-language evaluation matrix.
+
+Replay5/10/15/20% means a fixed capacity computed from the first cohort's training windows, independently of replay batch size. Actual capacities are English17/33/49/65 and Mandarin19/38/56/75. The [protocol and references](docs/speech_experiments.md#what-the-replay-percentages-mean) explain how this relates to prior work. Smart replay is an experimental balanced representative selector, not a claimed MIR reproduction.
+
+For GPU setup, measured pilots, prioritized execution and reporting, give Claude **[this RunPod handoff](docs/claude_runpod_speech.md)**. Planning alone starts no model downloads or GPU jobs:
+
+```bash
+python -m ccspeech.training.campaign plan \
+  --spec configs/campaigns/speech_priority.json --output runs/plans/speech_48h
+python -m ccspeech.training.campaign status --plan runs/plans/speech_48h/plan.json
+```
+
+The queue requires measured time estimates, preserves its deadline across resumes and checks complete comparison groups before starting them. The48hour window is a scheduling budget, not a runtime guarantee. Do not launch the older `speech_all` suite for this new percentage-based campaign.
 
 ## Prepared data
 

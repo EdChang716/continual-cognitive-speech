@@ -84,7 +84,7 @@ def predict_records(model, retrieval_model, collator, records: list[dict], memor
     if not records:
         raise ValueError("Prediction requires at least one record")
     selected_method = method or config.get("method", "sequential")
-    if selected_method not in {"sequential", "er", "derpp", "sparse_replay", "mbpa", "mbpa_random", "joint", "separate"}:
+    if selected_method not in {"sequential", "er", "smart_er", "derpp", "sparse_replay", "mbpa", "mbpa_random", "joint", "separate"}:
         raise ValueError("Unknown prediction method")
     local = selected_method in {"mbpa", "mbpa_random"}
     if local and memory is None:

@@ -173,7 +173,7 @@ def test_all_text_methods_source_cache_test_gate_and_final_reports(prepared, tmp
     assert len(list((runs / "_source").glob("*/complete.json"))) == 1
 
 
-@pytest.mark.parametrize("method", ["sequential", "derpp", "mbpa"])
+@pytest.mark.parametrize("method", ["sequential", "derpp", "mbpa", "smart_er"])
 def test_whisper_pipeline_keeps_test_labels_locked_and_scores_participants(prepared, tmp_path, monkeypatch, method):
     root, configure = prepared
     config = configure("speech", method)
@@ -293,3 +293,37 @@ def test_speech_integrity_and_participant_leakage_fail_before_training(prepared,
     audio.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
     with pytest.raises(ValueError, match="integrity failure"):
         run_experiment(config, output_root=tmp_path / "corrupt-runs")
+
+
+def test_fractional_speech_capacity_is_resolved_before_run_identity(prepared, tmp_path):
+    _, configure = prepared
+    config = configure('speech', 'smart_er')
+    config['memory'].update(capacity_fraction=.2,
+                            capacity_fraction_denominator='source_training_windows')
+    output = run_experiment(config, output_root=tmp_path / 'runs')
+    result = _json(output / 'result.json')
+    resolved = result['config']
+    assert resolved['memory']['capacity_resolved_source_count'] == 6
+    assert resolved['memory']['capacity'] == 2
+    assert output == (tmp_path / 'runs' / run_name(resolved)).resolve()
+    assert result['training_stats']['smart_selection_calls'] == 3
+    assert run_experiment(config, output_root=tmp_path / 'runs', resume=True) == output
+    final_test(output, allow_smoke=True)
+
+
+def test_independent_language_models_report_both_domains_with_own_selection(prepared, tmp_path):
+    _, configure = prepared
+    config = configure('speech', 'separate')
+    output = run_experiment(config, output_root=tmp_path / 'runs')
+    result = _json(output / 'result.json')
+    assert set(result['reference_matrix']) == {'en', 'zh'}
+    for trained_on in ('en', 'zh'):
+        matrix = result['reference_matrix'][trained_on]
+        assert set(matrix['domains']) == {'en', 'zh'}
+        checkpoint = read_checkpoint(output / result['checkpoints'][trained_on])
+        assert set(checkpoint['validation']['domains']) == {trained_on}
+        assert result['validation']['final']['domains'][trained_on] == matrix['domains'][trained_on]
+        for tested_on in ('en', 'zh'):
+            assert (output / 'validation' / trained_on / f'{tested_on}_participants.csv').is_file()
+    tested = _json(final_test(output, allow_smoke=True))
+    assert all(set(row['domains']) == {'en', 'zh'} for row in tested['reference_matrix'].values())

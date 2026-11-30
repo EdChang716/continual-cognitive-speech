@@ -6,7 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
-METHODS = {"sequential", "er", "derpp", "sparse_replay", "mbpa", "mbpa_random", "joint", "separate"}
+METHODS = {"sequential", "er", "smart_er", "derpp", "sparse_replay", "mbpa", "mbpa_random", "joint", "separate"}
 
 
 def canonical_hash(value: object) -> str:
@@ -69,8 +69,28 @@ def validate_config(config: dict) -> None:
     memory = config.get("memory", {})
     if type(memory.get("capacity", 0)) is not int or memory.get("capacity", 0) < 0:
         raise ValueError("memory.capacity must be a nonnegative integer")
-    if config["method"] in {"er", "derpp", "sparse_replay", "mbpa", "mbpa_random"} and memory.get("capacity", 0) < 1:
+    if config["method"] in {"er", "smart_er", "derpp", "sparse_replay", "mbpa", "mbpa_random"} and memory.get("capacity", 0) < 1:
         raise ValueError("Replay methods require positive memory capacity")
+    if "capacity_fraction" in memory:
+        fraction = memory["capacity_fraction"]
+        if type(fraction) not in {int, float} or not 0 < fraction <= 1:
+            raise ValueError("memory.capacity_fraction must be in (0, 1]")
+        if phase != "speech" or config["method"] in {"joint", "separate"}:
+            raise ValueError("Fractional memory is for sequential speech experiments only")
+        if memory.get("capacity_fraction_denominator") != "source_training_windows":
+            raise ValueError("Fractional memory requires the source_training_windows denominator")
+        count = memory.get("capacity_resolved_source_count")
+        if count is not None and (type(count) is not int or count < 1):
+            raise ValueError("capacity_resolved_source_count must be a positive integer")
+    elif "capacity_resolved_source_count" in memory or "capacity_fraction_denominator" in memory:
+        raise ValueError("Fractional memory metadata requires capacity_fraction")
+    if config["method"] == "smart_er":
+        pool = memory.get("smart_candidate_pool", 32)
+        replay = memory.get("replay_batch_size", training["batch_size"])
+        if type(replay) is not int or replay < 1:
+            raise ValueError("smart replay_batch_size must be a positive integer")
+        if type(pool) is not int or pool < replay:
+            raise ValueError("smart_candidate_pool must be an integer at least replay_batch_size")
     if config["method"] in {"mbpa", "mbpa_random"}:
         local = config.get("local_adaptation", {})
         for key in ("neighbors", "steps", "microbatch_size"):
