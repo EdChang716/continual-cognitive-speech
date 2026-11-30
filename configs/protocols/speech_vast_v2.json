@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "document_type": "planning_contract_not_engine_config",
-  "protocol_id": "speech_vast_v2_20261130",
+  "protocol_id": "speech_vast_v2_20261130_r2",
   "status": "requires_runner_implementation_and_gpu_qualification",
   "plan": "docs/speech_vast_experiment_plan.md",
   "handoff": "docs/claude_vast_speech.md",
@@ -65,9 +65,9 @@
     "zh": {"lr": 0.00005, "weight_decay": 0.001, "epochs": 7,
       "scheduler": "step", "step_size": 3, "gamma": 0.1,
       "source_early_stopping": null},
-    "joint": {"historical_lr_reference": 0.0001, "lr_candidates": [0.000005, 0.00003, 0.0001],
-      "calibration_seed": 31, "calibration_selection": "equal_language_validation_participant_macro_f1",
-      "lr_tie_preference": "lower", "reuse_winner_seed31": true,
+    "joint": {"lr": 0.0001,
+      "parameter_source": "canonical_english_base",
+      "lr_selection_policy": "fixed_inherited_no_calibration",
       "weight_decay": 0.01, "epochs": 10,
       "scheduler": "step", "step_size": 2, "gamma": 0.1,
       "early_stopping": {"min_epochs": 5, "patience": 3}}
@@ -130,10 +130,10 @@
     "deadline_policy": "one_persisted_deadline_and_measured_group_admission"
   },
   "training_trajectory_counts": {
-    "source": 6, "joint_reported": 3, "joint_extra_calibration": 2,
+    "source": 6, "joint_reported": 3, "joint_extra_calibration": 0,
     "A_target": 30, "B_target": 24, "D_target": 18,
     "C_target_min": 0, "C_target_max": 18,
-    "required_through_B": 65, "through_D": 83, "maximum_with_C": 101,
+    "required_through_B": 63, "through_D": 81, "maximum_with_C": 99,
     "counts_exclude_inference_passes": true
   },
   "reporting": {

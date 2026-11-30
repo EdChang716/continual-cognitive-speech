@@ -118,21 +118,21 @@ Use the pinned full Whisper-medium weights for GPU pilots, with limited current 
 
 Measure separate training, direct validation, local inference, checkpoint-save and upload costs. Estimate the six-run A method groups and final-test reserve using full dataset counts. One GPU runs one training process; a CPU/upload worker may overlap safely. Cache static log-Mel/tokenization and frozen retrieval keys, never feature activations from a backbone being fine-tuned. If hardware requires a precision/effective-batch revision, version the common protocol and repeat affected pilots before research starts.
 
-The inherited joint LR1e-4 was tuned with LoRA. V2 specifies a small full-FT calibration using seed31 and `[5e-6, 3e-5, 1e-4]`, selected on equal-language validation macro-F1. These are full calibration fits, not timing pilots. Reuse its winning seed31 fit, then run42/200. There are two extra calibration fits beyond the final three-seed joint row. Do not launch an unbounded Optuna search or choose a seed by accuracy.
+**The user explicitly removed joint LR calibration in revision2.** Run joint directly with the inherited canonical English-base settings: AdamW LR1e-4, weight decay.01, batch2/no accumulation, StepLR2/.1, maximum10epochs, minimum5/patience3, seeds31/42/200. Keep this campaign's full-FT, binary model and common unweighted CE; the old English base used LoRA/weighted CE, so this is hyperparameter transfer. Validation chooses the checkpoint and early-stop epoch only. Do not create LR candidates, a calibration seed, extra joint fits or an implicit fallback search. Hardware timing pilots remain separate from parameter selection.
 
 ## 6. Execute in priority order with immediate backup
 
 Use the plan's exact recipes and counts. Implement a thin versioned CLI/dispatcher around the shared engine; document and verify its actual commands with `--help` before use. This handoff intentionally does not present a nonexistent v2 training command as already executable.
 
 1. **S: 6 source fits**, English and Mandarin ×31/42/200. Save common selected weights plus every source memory budget. Upload/verify each source before allowing dependent branches. These are the single-language baselines.
-2. **J: 5 joint calibration/final fits**, yielding 3 reported seed runs and 2 calibration losers. Save the selection evidence, including losers.
+2. **J: 3 joint fits**, seeds31/42/200, using the fixed inherited English-base recipe. No LR calibration or extra joint candidates.
 3. **A: 30 target fits**, five methods ×both orders ×three seeds. Method order: sequential, ER, DER++, adaptive Smart, MbPA++. Within each method alternate directions for seed31, then42, then200. Upload each run immediately; the method summary requires all six verified receipts.
 4. **B: 24 fits**, four extra scopes for each direction's validation-selected replay method. A full-scope cells are reused. Include matching local-inference controls if MbPA wins.
 5. **D: 18 fits**, capacities5%,20%,15% in that order, six runs per group, on each direction's frozen A+B pair. Reuse10% and all source weights.
 6. **C: 0–18 optional fits**, other replay methods at the selected scopes. Skip cells already run in A. Do not change the frozen D pair after seeing C.
 7. **Final evaluation/reporting** on every completed preregistered comparison, after freezing the reporting manifest.
 
-Main-through-B has65 training trajectories including joint calibration; throughD has83; optionalC brings it to83–101. MbPA controls share training but add inference cost. No two-day completion claim is valid until pilots and checkpoint/upload costs are measured.
+Main-through-B has63 training trajectories; throughD has81; optionalC brings it to81–99. MbPA controls share training but add inference cost. No two-day completion claim is valid until pilots and checkpoint/upload costs are measured.
 
 Read the same `runs/vast_v2/session.json` deadline throughout. Reserve at least4hours, or the larger measured final-evaluation/upload requirement. Before admitting a group, include all required seeds/orders, outstanding upload work and the reserve. If A cannot finish, do not spend its remaining budget on B/C/D. Save complete groups and explicitly report unrun cells. A 2/3-seed group is not a complete three-seed result.
 

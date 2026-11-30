@@ -1,6 +1,6 @@
 # Speech experiment plan for Vast.ai, v2
 
-Prepared 2026-11-30. **This is the new planning contract, not an already implemented queue.** It supersedes the RunPod staged-v1 handoff for the next campaign. The existing engine is useful implementation infrastructure, but its source cache, selectors, Smart method and backup hooks must be updated before launching this plan. See [Claude implementation/execution handoff](claude_vast_speech.md), [parameter evidence](speech_parameter_provenance.md) and [backup protocol](vast_backup_protocol.md).
+Prepared 2026-11-30; revision 2 (`speech_vast_v2_20261130_r2`) removes joint LR calibration at the user's request. **This is the new planning contract, not an already implemented queue.** It supersedes the RunPod staged-v1 handoff for the next campaign. The existing engine is useful implementation infrastructure, but its source cache, selectors, Smart method and backup hooks must be updated before launching this plan. See [Claude implementation/execution handoff](claude_vast_speech.md), [parameter evidence](speech_parameter_provenance.md) and [backup protocol](vast_backup_protocol.md).
 
 ## Fixed decisions
 
@@ -59,7 +59,7 @@ Continue the chosen uniform reservoir in the target stage, admitting each distin
 
 Train three joint models from public initialization on the union of the two TRAIN splits. Use the same mixture-6, binary CAF architecture. Select on the equal-language mean of participant-validation macro-F1, not a pooled window score. Evaluate each language separately.
 
-The historical CAF joint architecture was developed on four cohorts for three classes, with LoRA; it is not a ready-made binary TAUKADIAL joint checkpoint. Under the user's full-FT choice, the joint optimizer values below are transferred starting values. Joint is a reference, not a guaranteed upper bound. No old four-cohort weights, balancing filters, or dataset membership are inherited.
+The historical CAF joint architecture was developed on four cohorts for three classes, with LoRA; it is not a ready-made binary TAUKADIAL joint checkpoint. The user requests direct reuse of the canonical English-base optimizer/schedule values below, with **no LR calibration or search**. Joint retains this campaign's full-FT, binary architecture and common CE objective. These are inherited hyperparameters, not a claim that the historical LoRA recipe was a full-FT optimum. Joint is a reference, not a guaranteed upper bound. No old clinical weights, balancing filters, or dataset membership are inherited.
 
 ## A: main method comparison at 10% memory
 
@@ -128,7 +128,7 @@ These are **new controlled recipes using historical priors**, not an exact repro
 
 | Setting | English source / target | Mandarin source / target | Joint |
 |---|---:|---:|---:|
-| AdamW initial LR | `5e-6` | `5e-5` | `1e-4` inherited joint starting reference |
+| AdamW initial LR | `5e-6` | `5e-5` | `1e-4`, fixed English-base value |
 | Weight decay | .001 | .001 | .01 |
 | Epoch cap | 10 | 7 | 10 |
 | StepLR step / gamma | 2 / .1 | 3 / .1 | 2 / .1 |
@@ -138,7 +138,7 @@ These are **new controlled recipes using historical priors**, not an exact repro
 
 Common loss: unweighted mean CE, including labeled replay; this controls the objective across directions/methods. Source/joint checkpoint selection uses participant macro-F1 as specified above; target selection uses equal-language participant macro-F1. Gradient norm cap 1.0. Full training starts with float32 and gradient checkpointing. An OOM-driven common precision/microbatch revision must be versioned before research runs; pilot costs alone do not justify changing one method's epochs or inference settings. Microbatching may preserve the logical loss/update, but changes to effective current batch require a new protocol.
 
-The joint LR `1e-4` came from LoRA, not a confirmed full-FT optimum. **Before committing joint research runs**, perform a small fixed validation calibration on seed 31 with candidate LRs `[5e-6, 3e-5, 1e-4]`, identical full-fit schedule and all other joint fields fixed. Choose by equal-language validation macro-F1; fixed tie preference is the lower LR. Reuse the winning seed-31 fit and train seeds 42/200. This adds **two calibration fits** beyond the three reported joint fits. Do not call a shortened timing pilot a completed calibration fit. If the time budget cannot admit this calibration, report joint as pending rather than silently substituting an alleged best full-FT LR. This calibration does not select seeds.
+**Joint runs exactly three fits, seeds 31/42/200, with no LR calibration.** Directly inherit the verified English-base settings: AdamW LR `1e-4`, weight decay `.01`, batch 2 with no accumulation, StepLR every 2 epochs × `.1`, maximum 10 epochs, minimum 5 and patience 3. Validation selects the checkpoint/early-stop epoch, not a new learning rate. The historical source used LoRA and weighted CE; the new campaign keeps its already specified full-FT and common unweighted CE. Record this as parameter transfer, not an exact reproduction of the old English-base experiment. A hardware timing pilot remains required and must not become a hidden LR search.
 
 Method-specific inherited priors:
 
@@ -155,7 +155,7 @@ A uses target-language full-FT LRs above **for every method**. The older ER/DER/
 
 1. Setup, provenance/implementation checks, write/read backup test, genuine GPU timing pilots.
 2. S: six sources, every completed source backed up and verified. Cache fixed retrieval keys and reusable log-Mel/tokenized inputs, never fine-tuned feature activations.
-3. J: five total calibration/final fits, of which three form the joint result panel. Run the three candidate seed-31 LRs first, freeze the winner, then seeds42/200.
+3. J: three joint fits using the fixed inherited English-base recipe, seeds31/42/200. No calibration candidates or additional joint fits.
 4. A: sequential, ER, DER++, Smart, MbPA++ — complete the six direction/seed cells per method. Within a group interleave directions: en→zh/s31, zh→en/s31, then seed42, then200.
 5. B: complete each scope's two direction-specific winners and three seeds; reuse full from A.
 6. D: 5%,20%,15% groups as above.
@@ -166,16 +166,15 @@ A uses target-language full-FT LRs above **for every method**. The older ER/DER/
 |---|---:|
 | S, also the two single-language baselines | 6 |
 | J, reported three-seed joint panel | 3 |
-| Additional joint LR calibration losers | 2 |
 | A target adaptation | 30 |
 | B extra scopes | 24 |
 | D extra capacities | 18 |
 | C optional confirmation | 0–18 |
-| **S+J+A+B, including calibration** | **65** |
-| **Through D** | **83** |
-| **Through D plus C** | **83–101** |
+| **S+J+A+B** | **63** |
+| **Through D** | **81** |
+| **Through D plus C** | **81–99** |
 
-These count training trajectories, not end-to-end config files, validation passes or inference costs. MbPA direct/random controls add **zero global fits** but substantial evaluation time. Do not equate 83 fits with a measured two-day ETA.
+These count training trajectories, not end-to-end config files, validation passes or inference costs. MbPA direct/random controls add **zero global fits** but substantial evaluation time. Do not equate 81 fits with a measured two-day ETA.
 
 Use one persistent 48-hour wall-clock deadline starting at setup on the rented instance. Reserve at least four hours, or a larger measured final-evaluation+upload estimate. Admit a complete comparison group only when its measured cost, pending uploads and reserve fit. Pilots must measure full-FT training, each LoRA scope, Smart controller overhead and MbPA local inference separately. If A cannot fit, do not spend its remaining time on B/C/D; finish/backup complete A groups and report omissions.
 

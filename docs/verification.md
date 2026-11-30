@@ -1,5 +1,11 @@
 # Verification record
 
+## Fixed joint recipe revision — 2026-11-30
+
+- At the user's request, revision2 removes joint LR candidates/calibration and fixes the inherited English-base optimizer/schedule for seeds31/42/200. Source weights, full-FT choice, common binary architecture/CE and other method groups are unchanged.
+- Joint now has exactly3 fits; the plan totals are63 throughB,81 throughD and81–99 with optionalC. The previous planning counts below describe the superseded revision, not the current queue.
+- Verified the planning JSON, parameter values, count arithmetic and handoff consistency. No runtime training code changed and no GPU job was started. Previously delivered immutable planning bundles remain historical snapshots.
+
 ## Vast.ai v2 planning verification — 2026-11-30
 
 - Prepared the v2 schedule, machine-readable planning contract, parameter provenance, code-only historical Smart controller reference and Claude bootstrap/implementation/execution handoff. This is **planning and integration specification**, not evidence that the v2 source cache, adaptive Smart port, shared MbPA trajectory, selectors or checkpoint-upload hooks are implemented.
