@@ -1,5 +1,7 @@
 # MCIVoice CAF for continual cognitive-speech classification
 
+> This page describes the implemented staged-v1 defaults (including mixture10 and hybrid P4). The [Vast v2 plan](speech_vast_experiment_plan.md) fixes mixture6, full FT in A, rank16 LoRA in B and a sparse-global MbPA baseline. Those changes are planned integration work; the model interfaces and padding explanation below remain relevant.
+
 The main speech campaign now uses the user's **MCIVoice CAF** architecture from [MCIVoice_multilingual](https://github.com/EdChang716/MCIVoice_multilingual), pinned for reference to commit `80c2bfaec794f93918620dd0966b99c369359846`. The relevant implementation is [models/fusion.py](https://github.com/EdChang716/MCIVoice_multilingual/blob/80c2bfaec794f93918620dd0966b99c369359846/models/fusion.py), with a concrete MCIVoice paper recipe in [the Chou final configuration](https://github.com/EdChang716/MCIVoice_multilingual/blob/80c2bfaec794f93918620dd0966b99c369359846/paper_pipeline/configs/chou_reruns/Chou_MCIVoice_focal_v5_theirsplit_theirtranscript_raw/config.yaml). This is CAF, not the separate WISF architecture.
 
 ## Inputs and architecture

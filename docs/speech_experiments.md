@@ -1,5 +1,7 @@
 # Controlled replay and staged speech experiments
 
+> **Staged-v1 implementation reference.** For the next Vast.ai campaign, use [the v2 plan](speech_vast_experiment_plan.md) and [Claude handoff](claude_vast_speech.md). V2 requires the listed engineering changes before execution; the old commands and seed panel below are not its schedule.
+
 The current plan is `configs/campaigns/speech_staged.json`, generated through `python -m ccspeech.training.staged`. It replaces the default 162-configuration menu with validation-driven stages. Old plans remain immutable and available as legacy experiments; do not mix their unmatched replay exposure with the new comparison.
 
 ## Question, data and common model

@@ -1,0 +1,180 @@
+# Vast.ai access and verified result backups
+
+This is an execution contract for the Claude agent on the user's existing Vast.ai instance. It does not provision an instance, authorize a new account, or claim that an upload hook already exists. Implement and test the checkpoint/snapshot integration below before launching the research queue. The experiment protocol and final parameter manifest determine what to train; this file determines how to obtain inputs and preserve outputs.
+
+## Fixed destinations
+
+| Purpose | Location |
+|---|---|
+| Code | `git@github.com:EdChang716/continual-cognitive-speech.git` |
+| Frozen input data, read only | [dataset_CL](https://drive.google.com/drive/folders/1F8PnLDto77jWNNTvXChJH-DefKO3Z6Gp) |
+| Results and checkpoints | [User-designated results folder](https://drive.google.com/drive/folders/1yyABhPdYVpq1IeAAAVbW46aiykfgDWGf?usp=sharing) |
+| Data folder ID | `1F8PnLDto77jWNNTvXChJH-DefKO3Z6Gp` |
+| Result folder ID | `1yyABhPdYVpq1IeAAAVbW46aiykfgDWGf` |
+
+The input folder was previously verified restricted. The result folder was initially publicly link-readable; the user explicitly requested restricted storage. On2026-11-30 at17:06UTC, a fresh Drive API check verified **only the owner permission, no public-link permission, and permission to add children**. Recheck on the actual instance before uploading participant predictions or checkpoints: replay checkpoints contain training records and matched transcripts. Do not infer sharing from `?usp=sharing`. A folder path/root setting in rclone is an operational guard, not a narrower Google OAuth grant.
+
+## 1. Connect to the existing instance and clone
+
+Use the exact SSH host, username and port from this instance's Vast.ai **Connect/SSH** control. A local-machine SSH key for entering Vast.ai and a key for the instance to access GitHub are separate credentials. Keep private keys on their intended machine. See the [Vast.ai instance guide](https://github.com/vast-ai/docs/blob/main/guides/instances/manage-instances.mdx).
+
+Inspect the instance's documented persistent mount rather than assuming `/workspace` exists. Work under that mount, use a persistent terminal such as tmux, and record the actual location in the campaign manifest. Do not stop or destroy the instance as an automatic cleanup step.
+
+If GitHub access already works, reuse it. Otherwise, generate a dedicated key on the instance without overwriting an existing file:
+
+```bash
+umask 077
+mkdir -p "$HOME/.ssh"
+chmod 700 "$HOME/.ssh"
+if [ ! -e "$HOME/.ssh/ccspeech_github" ] && [ ! -e "$HOME/.ssh/ccspeech_github.pub" ]; then
+  ssh-keygen -t ed25519 -f "$HOME/.ssh/ccspeech_github" -C "ccspeech-vast"
+else
+  printf '%s\n' 'Existing key path found; inspect and reuse it without overwriting.'
+fi
+cat "$HOME/.ssh/ccspeech_github.pub"
+```
+
+The user registers **only the public key** as a repository deploy key or an authorized account key. Read access is sufficient to clone. The project authorizes code fixes/commit/push, so use a write-enabled key for this specific repository if the instance will push those changes. Do not paste the private key into a chat or ask the user to do so. Set `GIT_SSH_COMMAND` to select this key if it is not the account's default identity:
+
+```bash
+export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/ccspeech_github -o IdentitiesOnly=yes"
+ssh -i "$HOME/.ssh/ccspeech_github" -o IdentitiesOnly=yes -T git@github.com
+```
+
+On the first connection, verify the displayed host fingerprint against [GitHub's published fingerprints](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints). Do not disable host verification. GitHub's successful authentication test may still return a nonzero exit status because it provides no interactive shell. Follow the [official key setup instructions](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/generating-a-new-ssh-key-and-adding-it-to-the-ssh-agent) if a passphrase or ssh-agent setup is needed.
+
+From the persistent workspace:
+
+```bash
+git clone git@github.com:EdChang716/continual-cognitive-speech.git
+cd continual-cognitive-speech
+git status --short
+git rev-parse HEAD
+```
+
+If the checkout already exists, inspect and reuse it without overwriting uncommitted work. Record and pin the actual commit used for training. A resumed campaign must use its recorded commit/protocol, not silently advance to the newest main branch.
+
+## 2. Authorize rclone without exposing credentials
+
+Install rclone from its [official installation instructions](https://rclone.org/install/) or a trusted system package source. Record `rclone version`. Configure two explicitly named remotes:
+
+```bash
+rclone config
+```
+
+- `cl_data`: Google Drive with `drive.readonly` scope; root folder is the input folder ID above.
+- `cl_results`: Google Drive with read/write `drive` scope; root folder is the result folder ID above. A read-only token cannot upload. The narrower `drive.file` scope normally cannot see an existing browser-created destination folder, so do not assume it works for this folder.
+
+Use an existing valid user OAuth client if available, or follow rclone's current instructions for creating one. In headless configuration, answer **No** when asked whether to open a browser. Run the exact `rclone authorize ...` command that the instance prints on the user's browser-equipped machine, preferably using the same rclone version. Paste the returned authorization response directly into the waiting instance terminal. The agent must not capture or repeat that response in a transcript, logfile, Git commit or result archive. This is the human sign-in step; the agent cannot complete it by guessing credentials. See [Drive scopes and root folders](https://rclone.org/drive/) and [headless authorization](https://rclone.org/remote_setup/).
+
+Keep the rclone config outside the repository and outside every backup payload, readable only by the account that runs the queue. Do not run `rclone config show`/`dump`, shell tracing (`set -x`), or environment dumps in captured logs. If an already authorized remote is used instead, explicitly substitute its name in all commands; never change the account's default remote to make these examples work.
+
+Confirm folder access using the pinned roots, without listing unrelated Drive folders:
+
+```bash
+rclone lsf cl_data: --max-depth 1 \
+  --drive-root-folder-id 1F8PnLDto77jWNNTvXChJH-DefKO3Z6Gp
+rclone lsf cl_results: --max-depth 1 \
+  --drive-root-folder-id 1yyABhPdYVpq1IeAAAVbW46aiykfgDWGf
+```
+
+Before training, perform a small nonclinical upload/download verification in a unique campaign `setup/` subdirectory. Confirm the expected account and destination, nonzero write failure handling, and the remote verification receipt. A successful directory listing alone is not a write test.
+
+## 3. Restore only the frozen speech input release
+
+After installing this repository's dependencies, run:
+
+```bash
+bash scripts/download_from_drive.sh cl_data 3 speech_v3
+python scripts/restore_data.py --release 3 --dataset speech_v3
+```
+
+`configs/data/release_v3.json` is the integrity authority. Its `speech_data_v3.zip` SHA256 is:
+
+```text
+3f838ef1b492d0bb576a2bd9cdbd8be259b24b281f8bfac3c6363352f6992f23
+```
+
+Restoration verifies the archive and members. Run preflight with an actual generated research config before training. The planned inputs are TAUKADIAL audio with matched transcripts, maximum 30-second windows and 27-second stride. Do not download review data, rerun ASR, replace audio with Chou/Delaware recordings, or inspect locked test labels during setup. See [data access](data_access.md) and [speech v3](speech_preprocessing_v3.md).
+
+## 4. Upload boundaries and ownership
+
+Uploads are more frequent than one per completed method: a method has both directions and three seeds, so waiting for all six runs risks avoidable loss.
+
+| Boundary | Required retained artifact | Queue behavior |
+|---|---|---|
+| Setup completed | Commit/protocol, environment, pinned parameter plan, input integrity report | Verify cloud write/read before first research run |
+| Each source model completed | Source `best.pt`, resumable `last.pt`, validation, training config, completion metadata and source hash | Verify backup before branching methods from that source |
+| Each epoch / resumable checkpoint boundary | Consistent resume state and its associated `best.pt`, progress manifest | Snapshot while producer is quiescent; upload without modifying live files |
+| Each order/seed adaptation run completed | Selected checkpoint, final resume state, validation predictions/metrics, training costs and logs | Upload and verify before marking that run safely backed up |
+| Each method's required runs completed | Immutable group summary with the six run IDs and six verified receipts | Mark group complete only when every required run is verified |
+| Each selection and final evaluation completed | Frozen selection evidence, complete result tables and participant uncertainty estimates | Upload immediately; no new setting selection after opening test reports |
+
+Store the six source models once, then reference their hashes from dependent runs. Do not duplicate the same source checkpoint inside every target result bundle. A different replay capacity should reference the same source **weights** and its separately versioned memory construction, once the common-source refactor has been implemented and tested. Backup commands alone do not implement that refactor.
+
+The current training engine atomically writes individual checkpoint files by replacing `.part` files. That prevents a half-written final file; it does **not** make a whole directory a transactional snapshot. A backup hook must execute after the checkpoint transaction at a controlled boundary, or snapshot a completed/non-writing run. Copying `last.pt` and `best.pt` while training independently replaces them can produce an inconsistent pair. Exclude `.part` and lock files; never rely on a periodic `rclone copy runs/` of the live tree as a resumable snapshot.
+
+For efficiency, freeze the local snapshot quickly and upload it in one background worker while the GPU continues another independent run. Keep a bounded backlog with sufficient disk space. Stop admitting new work if uploads repeatedly fail or pending snapshots would exhaust storage; retain those snapshots and retry. Source fan-out and method-completion barriers require verified backups. Never delete the sole local copy to make room before verification.
+
+The runtime hook/snapshot writer must be implemented and tested before this schedule is launched. It should use the following contract:
+
+1. Generate one persistent campaign ID and retain it across resume. Identify snapshots by run/config hash, stage, checkpoint step, and an immutable snapshot ID. Do not generate a new campaign on every continuation.
+2. Freeze a consistent payload under ignored `runs/backups/staging/<snapshot-id>/payload/`; preserve repository-relative run/source paths. Refuse symlinks, `.part` files, mutable active directories, and attempts to include credentials or the entire workspace.
+3. Include `manifest.json`: campaign/snapshot ID, Git commit, protocol and config hashes, data release/hash, seed/order/method/scope/capacity, source checkpoint hash, epoch/next-batch cursor, completion status, file paths/sizes/SHA256, parent source dependency, and creation time. Add `SHA256SUMS` for payload files. Final-test evidence and validation evidence must remain labeled separately.
+4. Copy the immutable payload, verify cloud hashes, then upload a `VERIFIED.json` receipt **last**. A directory without the receipt is incomplete. Treat interrupted uploads as retryable, not as a reason to rerun training.
+5. Keep the upload receipt and its parent snapshot ID in a private local/remote campaign ledger. Repeated calls for the same immutable snapshot must be idempotent. Conflicting contents at the same remote path must fail rather than overwrite.
+
+## 5. Concrete upload and verification commands
+
+The following is the transfer sequence for an already frozen snapshot, **not** a command to snapshot live training. Set the three values to the actual validated campaign ID, snapshot ID and local snapshot directory. They must be retained in the campaign ledger; the directory contains `payload/` and an upload-only `control/` directory.
+
+```bash
+set -euo pipefail
+: "${SPEECH_CAMPAIGN_ID:?Set the persisted campaign ID}"
+: "${SPEECH_SNAPSHOT_ID:?Set the immutable snapshot ID}"
+: "${SPEECH_SNAPSHOT_DIR:?Set the frozen local snapshot directory}"
+SPEECH_REMOTE_PATH="cl_results:continual-cognitive-speech/${SPEECH_CAMPAIGN_ID}/snapshots/${SPEECH_SNAPSHOT_ID}"
+test -f "$SPEECH_SNAPSHOT_DIR/payload/manifest.json"
+test -f "$SPEECH_SNAPSHOT_DIR/payload/SHA256SUMS"
+mkdir -p "$SPEECH_SNAPSHOT_DIR/control"
+
+rclone copy "$SPEECH_SNAPSHOT_DIR/payload" "$SPEECH_REMOTE_PATH/payload" \
+  --drive-root-folder-id 1yyABhPdYVpq1IeAAAVbW46aiykfgDWGf \
+  --immutable --checksum --transfers 2 --checkers 4 \
+  --retries 5 --retries-sleep 10s \
+  --log-file "$SPEECH_SNAPSHOT_DIR/control/upload.log" --log-level INFO
+
+rclone check "$SPEECH_SNAPSHOT_DIR/payload" "$SPEECH_REMOTE_PATH/payload" \
+  --drive-root-folder-id 1yyABhPdYVpq1IeAAAVbW46aiykfgDWGf \
+  --one-way --checkers 4 \
+  --combined "$SPEECH_SNAPSHOT_DIR/control/check.txt"
+```
+
+Use `copy`, not `sync`, `move` or `purge`: [copy preserves extra destination files](https://rclone.org/commands/rclone_copy/). [Check compares matching sizes and available hashes without changing the files](https://rclone.org/commands/rclone_check/). For ordinary checkpoint/JSON files in Google Drive this uses Drive's stored hash; it is not an independent remote SHA256 calculation. Keep local SHA256 manifests for restoration. Do not accept `--size-only` as the final integrity check. If hashes are unavailable, use `rclone check --download` or explicitly download and verify; do not silently call a size comparison checksum verification.
+
+Only after both commands succeed, create a deterministic `control/VERIFIED.json` containing the snapshot ID, manifest SHA256, verification type (`rclone size+common-hash`, or actual downloaded SHA256), and relative source dependencies. Persist it once so retries do not rewrite a timestamp. Then upload it last:
+
+```bash
+test -f "$SPEECH_SNAPSHOT_DIR/control/VERIFIED.json"
+rclone copyto "$SPEECH_SNAPSHOT_DIR/control/VERIFIED.json" \
+  "$SPEECH_REMOTE_PATH/VERIFIED.json" \
+  --drive-root-folder-id 1yyABhPdYVpq1IeAAAVbW46aiykfgDWGf \
+  --immutable --checksum
+```
+
+Inspect upload exit codes and verification output. The marker's existence is only a completion claim; restore still validates the manifest and all downloaded SHA256 values. Do not upload secrets, OAuth responses, `.ssh/`, rclone config, a raw environment dump, the Hugging Face cache, or another copy of the input dataset. Logs and file names can themselves be sensitive, so include them only within the verified restricted destination.
+
+## 6. Restore and resume on a replacement instance
+
+1. Clone the recorded commit and restore the same frozen data release. Reauthorize private Drive access on the replacement host as needed; credentials are intentionally absent from backups.
+2. Retrieve a snapshot with `VERIFIED.json` and its referenced source snapshot(s). Download to a clean staging directory using the fixed result root, verify receipt→manifest identity, and verify every payload SHA256. Do not overlay mismatching existing run files.
+3. Restore the preserved relative `runs/`/source paths under the same campaign output root. The target may depend on `_source/<hash>/best.pt`; a target checkpoint alone is not necessarily sufficient for the existing final-test path.
+4. For a completed run, preserve `result.json` and skip global retraining. For an interrupted run, use the original config and `--resume`; `last.pt` contains optimizer, RNG, cursor, memory and other resume state, while `best.pt` is selected model state. One cannot substitute for the other.
+5. Verify source weight/config/data hashes before reusing a checkpoint across methods. A source language, architecture, preprocessing or source optimization change invalidates that reuse. Record any hardware/software change; do not assume old timing estimates remain valid.
+6. Resume pending uploads before launching new expensive work. Report unverified snapshots explicitly. Before the instance is stopped by the user, finish pending backups and test restoration of at least one representative source and target checkpoint into a separate directory.
+
+Preserve successful artifacts for the full campaign. Pruning local or remote checkpoints is a separate, explicit retention decision; there is no automatic deletion in this protocol.
+
+## Verification status of this document
+
+Prepared locally on2026-11-30. Existing project data restore and atomic-save code were inspected; local rclone v1.75.1 and an existing `cl_drive` remote were available. The authorized Drive token was used internally for a targeted folder-permission check without displaying it. Result-folder read access, owner-only restricted permission and upload capability were verified. The Vast.ai instance, new runtime upload hook and GPU training have **not** been tested by this documentation task. Any local planning-bundle upload verifies only that bundle, not future checkpoint backups; repeat the setup checks on the instance.

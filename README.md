@@ -8,13 +8,21 @@ The current project focuses on **English ↔ Mandarin normal cognition / mild co
 
 **Start with the speech experiments**, following the instructor's feedback: finish English-only, Mandarin-only, both sequential orders, joint training, and the module/memory ablations before moving to review text. The text implementation and data remain available for the second stage.
 
-## Current speech campaign
+## Next campaign: Vast.ai v2
 
-The [experiment plan](docs/speech_experiments.md) now uses a **validation-frozen staged search**, with every research comparison running seeds 42/43/44 and both language orders. Start with **30 core configurations**: independent/joint baselines plus sequential, ER, DER++ and smart ER. Test four update scopes for the selected replay method (24), confirm competing methods at the selected scope (0–12), then sweep 5/15/20% only for the selected method–scope pair (18). Reuse its 10% results. This is 72–84 global configurations; optional P4 adds prediction-stage analysis without new global training.
+Give Claude **[the Vast.ai implementation and execution handoff](docs/claude_vast_speech.md)**. The [experiment schedule](docs/speech_vast_experiment_plan.md) and [machine-readable planning contract](configs/protocols/speech_vast_v2.json) specify full fine-tuning in A, seeds **31/42/200**, both language orders, **six reusable source checkpoints**, joint training, ER/DER++/adaptive Smart Replay/speech-adapted MbPA++, per-order scope selection, and a late5/10/15/20% memory sweep. English maps to **Delaware**, Mandarin to **Chou**; every waveform remains TAUKADIAL-derived.
+
+**V2 is a reviewed plan and engineering handoff, not an already launchable training queue.** Claude must first implement the documented source-cache refactor, historical-parameter semantics, adaptive Smart controller, shared MbPA global trajectory, per-order selectors and verified backup hooks. The older implementation below remains available but does not satisfy those new contracts. No v2 GPU results or two-day completion guarantee exist yet.
+
+The [parameter evidence](docs/speech_parameter_provenance.md) distinguishes historical full-FT/LoRA recipes and TEST-assisted parameter selection from this task's new validation-only decisions. Seeds are a reused predesignated panel, not the best-scoring three. The [backup instructions](docs/vast_backup_protocol.md) include SSH, headless rclone authorization, immutable checkpoint snapshots and restore. Results belong in [this designated Drive folder](https://drive.google.com/drive/folders/1yyABhPdYVpq1IeAAAVbW46aiykfgDWGf?usp=sharing); input data remain in the separate dataset folder below. Back up each source/run immediately, then each complete method group.
+
+## Existing staged-v1 implementation (legacy)
+
+The [staged-v1 experiment plan](docs/speech_experiments.md) implements a **validation-frozen staged search**, with every research comparison running seeds42/43/44 and both language orders. It has30 core configurations: independent/joint baselines plus sequential, ER, DER++ and the heuristic smart ER. Four update scopes for the selected replay method add24, confirmation0–12, and the late capacity sweep18. This is72–84 global configurations; optional P4 adds prediction-stage analysis without new global training. Preserve this version separately; do not launch it for the new Vast v2 request.
 
 The main comparison fixes reservoir admission and replay timing, with **four replay presentations per current update**: ER/smart use four, DER++ uses independent logit/label draws of two each. Smart selection is restricted to the current buffer. Capacity is fixed while membership changes; percentages denote storage relative to the first cohort, not minibatch shares. See [protocol and original-paper distinctions](docs/speech_experiments.md#fixed-buffer-and-replay-contract).
 
-Give Claude **[this RunPod handoff](docs/claude_runpod_speech.md)**. Planning starts no downloads or GPU jobs:
+The **[old RunPod handoff](docs/claude_runpod_speech.md)** documents only staged-v1. These legacy planning commands start no downloads or GPU jobs:
 
 ```bash
 python -m ccspeech.training.staged plan \
@@ -94,7 +102,7 @@ Preflight verifies split separation and speech WAV hashes without loading models
 
 The model loader reads `data/processed/speech_v3/{train,validation,test}.csv`; audio paths are relative to `data/`. Detailed word times and original-audio time maps are in `segments.jsonl`; review-only sources are in `quarantined_recordings.jsonl`. Quality comparisons are in `data/reports/speech_v3/quality/`. Do not add quarantined sources to model CSVs or combine v2/v3 windows. All current speech configs explicitly select v3; the [v3 guide](docs/speech_preprocessing_v3.md) also documents how to reproduce v2.
 
-## 3. Run MCIVoice pilots, then the priority campaign
+## 3. Legacy staged-v1 pilot examples
 
 Pilots use the actual configured pretrained backbone but deliberately limit training/evaluation. They are marked `smoke=true` and cannot produce a final-test report through the CLI.
 
@@ -108,7 +116,7 @@ python -m ccspeech run-plan --plan runs/plans/staged/core_pilots/plan.json \
   --all --output-root runs/staged_pilots --resume
 ```
 
-Continue with timing estimation and measured group admission in [the RunPod handoff](docs/claude_runpod_speech.md). Use `--data-root /workspace/data` if needed. Source checkpoints are trained once per compatible architecture/seed/order/memory/data configuration, then reused across methods and update policies. Adaptation begins with already-trained fusion/classification modules. Resume an interrupted run with the **same command plus `--resume`**. Optimizer moments, pending multi-timescale gradients, memory, data cursor, and RNG state are restored. Completed matching runs are skipped. Encoder-only pilot measurements cannot be reused for MCIVoice.
+For this legacy protocol, timing estimation and group admission are documented in [the old RunPod handoff](docs/claude_runpod_speech.md). Source checkpoints are currently cached per compatible architecture/seed/order/**memory**/data configuration; the v2 capacity-independent cache is still required. Use `--data-root /workspace/data` if needed. Adaptation begins with already-trained fusion/classification modules. Resume an interrupted run with the **same command plus `--resume`**. Optimizer moments, pending multi-timescale gradients, memory, data cursor, and RNG state are restored. Completed matching runs are skipped. Encoder-only pilot measurements cannot be reused for MCIVoice.
 
 ## 4. Optional earlier text and encoder-only suites
 

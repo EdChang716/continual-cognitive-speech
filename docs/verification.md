@@ -1,5 +1,13 @@
 # Verification record
 
+## Vast.ai v2 planning verification — 2026-11-30
+
+- Prepared the v2 schedule, machine-readable planning contract, parameter provenance, code-only historical Smart controller reference and Claude bootstrap/implementation/execution handoff. This is **planning and integration specification**, not evidence that the v2 source cache, adaptive Smart port, shared MbPA trajectory, selectors or checkpoint-upload hooks are implemented.
+- Queried the requested existing chat and inspected source archives: English reference is Delaware; the Chou/Delaware full-FT and historical LoRA recipes differ. Fixed the new panel to the old predesignated 31/42/200 confirmation seeds without score ranking. Documented historical TEST-assisted method selection and the limits of final-paper provenance.
+- Verified capacity arithmetic, local handoff links, ten Bash blocks, DER coefficient conversion, historical controller SHA256 and counts of 65 through B, 83 through D and 83–101 with C. Independent plan and backup reviews completed.
+- **Existing implementation regression suite: 407 passed in 26.88s** on the local tested runtime. These tests do not certify the unimplemented v2 integration or GPU timing.
+- Verified the designated result folder supports uploads and contains only the owner permission (2026-11-30, 17:06 UTC check). Any delivered planning-bundle transfer is separate from future run/checkpoint backups. No paid instance was provisioned and no new GPU research training was launched.
+
 ## Controlled replay and staged selection audit — 2026-11-30
 
 - **407 automated tests passed** in the pinned Python 3.12 training environment. Added protocol tests prove paired ER/DER++/smart reservoir membership at every update, first-epoch-only unique admission, replay across all five epochs, four replay presentations per update, buffer-only smart selection, and sample-weighted microbatch accumulation with one optimizer update.
