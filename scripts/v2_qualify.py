@@ -353,6 +353,13 @@ def estimate(args):
     local_queries = [(c["local_wall_seconds"] + c["retrieval_wall_seconds"]) / c["local_queries"]
                      for r in records for v in r["views"].values() for c in v["cost"].values()
                      if c.get("local_queries")]
+    # The MbPA pilot was stopped at the user's deferral before its record was
+    # written; its completed local views remain the per-query evidence.
+    for path in Path(args.timing).parent.glob("campaign-*/jobs/T-*-mbpa_speech-*/eval/*_local.json"):
+        for cost in (item["cost"] for item in json.loads(path.read_text())["domains"].values()):
+            if cost.get("local_queries"):
+                local_queries.append((cost["local_wall_seconds"] + cost["retrieval_wall_seconds"])
+                                     / cost["local_queries"])
     local_query = max(local_queries) if local_queries else None
     archive_bytes = by_job["S-en-s31"]["checkpoint_disk_bytes"]["best"] + by_job["S-en-s31"]["checkpoint_disk_bytes"]["last"]
     large = [v for v in drive.get("snapshots", {}).values()
@@ -370,8 +377,7 @@ def estimate(args):
     priors = contract["optimization_priors"]
     per_epoch_save = last_save + best_save
     s_update = {"source": rate("S-en-s31"), "sequential": rate("T-en2zh-sequential-full-m10-s31"),
-                "er": rate("T-en2zh-er-full-m10-s31"), "derpp": rate("T-en2zh-derpp-full-m10-s31"),
-                "mbpa_speech": rate("T-en2zh-mbpa_speech-full-m10-s31")}
+                "er": rate("T-en2zh-er-full-m10-s31"), "derpp": rate("T-en2zh-derpp-full-m10-s31")}
     smart = by_job["T-en2zh-smart_replay_adaptive-full-m10-s31"]
     smart_current_per_update = smart["current_presentations"] / smart["current_batches"]
     scopes = {s: rate(f"T-en2zh-er-{s}-m10-s31") / rate("T-en2zh-er-full-m10-s31")

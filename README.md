@@ -12,7 +12,18 @@ The current project focuses on **English ↔ Mandarin normal cognition / mild co
 
 Give Claude **[the Vast.ai implementation and execution handoff](docs/claude_vast_speech.md)**. The [experiment schedule](docs/speech_vast_experiment_plan.md) and [machine-readable planning contract](configs/protocols/speech_vast_v2.json) specify full fine-tuning in A, seeds **31/42/200**, both language orders, **six reusable source checkpoints**, joint training, ER/DER++/adaptive Smart Replay/speech-adapted MbPA++, per-order scope selection, and a late5/10/15/20% memory sweep. English maps to **Delaware**, Mandarin to **Chou**; every waveform remains TAUKADIAL-derived.
 
-**V2 is a reviewed plan and engineering handoff, not an already launchable training queue.** Claude must first implement the documented source-cache refactor, historical-parameter semantics, adaptive Smart controller, shared MbPA global trajectory, per-order selectors and verified backup hooks. The older implementation below remains available but does not satisfy those new contracts. No v2 GPU results or two-day completion guarantee exist yet.
+**The v2 runner is implemented ([runner guide](docs/speech_vast_v2_runner.md)).** The approved executable scope is **r4 amendment 1**, which defers full MbPA after its measured local-inference cost (~62 s per query). The original r4 contract stays available for reproducibility; resolving without `--amendment` still yields its A30 plan. Approved commands:
+
+```bash
+python -m ccspeech v2 resolve --amendment configs/protocols/speech_vast_v2_r4_amendment1.json \
+  --data-root data --output runs/vast_v2/research/protocol.json
+python -m ccspeech v2 plan-core --protocol runs/vast_v2/research/protocol.json --output runs/vast_v2/research/plan_core.json
+python -m ccspeech v2 preflight --protocol runs/vast_v2/research/protocol.json --plan runs/vast_v2/research/plan_core.json
+python -m ccspeech v2 run --protocol runs/vast_v2/research/protocol.json --plan runs/vast_v2/research/plan_core.json \
+  --root runs/vast_v2/campaign --session runs/vast_v2/session.json --operational runs/vast_v2/research/operational.json
+```
+
+Core = 33 trajectories (S6, J3, A24: sequential/ER/DER++/adaptive Smart × both orders × seeds 31/42/200). Then per-order `select-method`, `plan-b` (B24), `select-scope`, `plan-d` (D18: 5/20/15%, 10% reused), optional `plan-c` (0–12 new fits). Full MbPA is explicitly **deferred**, not completed or failed.
 
 Revision2 fixes joint training to the inherited English-base optimizer/schedule (LR1e-4, WD.01, StepLR2/.1), with **three seed runs and no LR calibration**. The full plan requires63 training trajectories through B,81 through D and81–99 including optional C; inference/pilots are accounted separately.
 
