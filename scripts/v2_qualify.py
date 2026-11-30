@@ -274,6 +274,10 @@ def drive(args):
     event("restored_target_best", seconds=time.perf_counter() - started, bytes=restored.stat().st_size)
     event("prediction_check", **_prediction_check(healthy, target))
 
+    started = time.perf_counter()
+    healthy.publish_control_state()
+    event("control_publish_timed", seconds=time.perf_counter() - started)
+
     # 4. Fresh-root bootstrap from the Drive control state; no retraining.
     fresh = out / "fresh_root"
     calls = []
@@ -322,6 +326,131 @@ def _prediction_check(campaign: Campaign, job: dict) -> dict:
     return {"max_abs_probability_difference": worst, "windows": sum(len(i["records"]) for i in report["domains"].values())}
 
 
+def estimate(args):
+    """Operational manifest + projection from MEASURED pilot and Drive timings.
+
+    Per-job end-to-end cost = epochs x (updates/epoch x measured s/update +
+    validation windows x measured s/window + measured per-epoch saves) +
+    evaluation views (MbPA local queries x measured s/query) + measured hash,
+    upload and verification cost of the run's checkpoint generation. Epoch
+    counts use the protocol maximum (early stopping can only shorten them).
+    """
+    from ccspeech.training.v2_protocol import PROTOCOL_ID
+    records = json.loads(Path(args.timing).read_text())
+    drive = json.loads(Path(args.drive).read_text()) if args.drive and Path(args.drive).exists() else {}
+    contract = json.loads((REPO / "configs/protocols/speech_vast_v2.json").read_text())
+    session = read_session(args.session)
+    by_job = {}
+    for record in records:
+        by_job.setdefault(record["job"], record)
+    def rate(key):
+        return by_job[key]["seconds_per_update"]
+    val_window = max(v["cost"][d]["prediction_seconds_per_query"] for r in records for v in r["views"].values()
+                     for d in v["cost"] if v["cost"][d].get("direct_queries"))
+    saves = [s for r in records for s in r.get("atomic_saves", [])]
+    last_save = max(s["seconds"] for s in saves if s["name"] == "last.pt")
+    best_save = max(s["seconds"] for s in saves if s["name"] == "best.pt")
+    local_queries = [(c["local_wall_seconds"] + c["retrieval_wall_seconds"]) / c["local_queries"]
+                     for r in records for v in r["views"].values() for c in v["cost"].values()
+                     if c.get("local_queries")]
+    local_query = max(local_queries) if local_queries else None
+    archive_bytes = by_job["S-en-s31"]["checkpoint_disk_bytes"]["best"] + by_job["S-en-s31"]["checkpoint_disk_bytes"]["last"]
+    large = [v for v in drive.get("snapshots", {}).values()
+             if v.get("state") == "verified" and (v.get("bytes") or 0) > 2 ** 30 and v.get("publish_seconds")]
+    throughput = min((v["bytes"] / v["publish_seconds"] for v in large), default=None)
+    control = [e["seconds"] for e in drive.get("events", []) if e["event"] == "control_publish_timed"]
+    drive = dict(drive, measured_archive_bytes_per_second=throughput,
+                 measured_control_publish_seconds=max(control, default=0.0))
+    drive.pop("atomic_saves", None)
+    if not throughput:
+        raise SystemExit("Drive qualification throughput is required (run the drive command first)")
+    archive_seconds = archive_bytes / throughput + drive.get("measured_control_publish_seconds", 0)
+    train = {"en": 266, "zh": 309}
+    val = {"en": 71, "zh": 99}
+    priors = contract["optimization_priors"]
+    per_epoch_save = last_save + best_save
+    s_update = {"source": rate("S-en-s31"), "sequential": rate("T-en2zh-sequential-full-m10-s31"),
+                "er": rate("T-en2zh-er-full-m10-s31"), "derpp": rate("T-en2zh-derpp-full-m10-s31"),
+                "mbpa_speech": rate("T-en2zh-mbpa_speech-full-m10-s31")}
+    smart = by_job["T-en2zh-smart_replay_adaptive-full-m10-s31"]
+    smart_current_per_update = smart["current_presentations"] / smart["current_batches"]
+    scopes = {s: rate(f"T-en2zh-er-{s}-m10-s31") / rate("T-en2zh-er-full-m10-s31")
+              for s in ("added_only", "encoder_lora", "decoder_lora", "both_lora") if f"T-en2zh-er-{s}-m10-s31" in by_job}
+    joint_rate = rate("J-s31") if "J-s31" in by_job else s_update["source"]
+    restore_best = by_job["S-en-s31"]["checkpoint_disk_bytes"]["best"] / throughput
+    estimates, expected = {}, {}
+    for language in ("en", "zh"):
+        epochs = priors[language]["epochs"]
+        updates = -(-train[language] // 2)
+        estimates[f"source:{language}"] = (epochs * (updates * s_update["source"] + val[language] * val_window
+                                                     + per_epoch_save) + 170 * val_window + archive_seconds)
+    estimates["joint"] = priors["joint"]["epochs"] * (288 * joint_rate + 170 * val_window + per_epoch_save) \
+        + 170 * val_window + archive_seconds
+    active = ["sequential", "er", "derpp", "smart_replay_adaptive"]
+    worst_rate = max(s_update["er"], s_update["derpp"], smart["seconds_per_update"])
+    def target_cost(method, target, factor, worst=True):
+        epochs = priors[target]["epochs"]
+        if method == "smart_replay_adaptive":
+            # Worst case allowed by the controller: one current window per update
+            # (N updates/epoch) at an ER-sized update. Expected uses the pilot ratio.
+            updates = train[target] if worst else train[target] / smart_current_per_update
+            per_update = worst_rate if worst else smart["seconds_per_update"]
+        else:
+            updates, per_update = -(-train[target] // 2), s_update[method]
+        return (epochs * (updates * per_update * factor + 170 * val_window + per_epoch_save)
+                + 2 * 170 * val_window + archive_seconds)
+    for method in active:
+        for target in ("en", "zh"):
+            for scope, factor in [("full", 1.0)] + list(scopes.items()):
+                if scope != "full" and method == "sequential":
+                    continue
+                estimates[f"target:{method}:{scope}:{target}"] = target_cost(method, target, factor)
+                expected[f"target:{method}:{scope}:{target}"] = target_cost(method, target, factor, worst=False)
+    groups = {"S": sum(estimates[f"source:{l}"] for l in ("en", "zh")) * 3, "J": estimates["joint"] * 3}
+    for method in active:
+        groups[f"A:{method}"] = 3 * sum(estimates[f"target:{method}:full:{t}"] for t in ("zh", "en"))
+    replay = ["er", "derpp", "smart_replay_adaptive"]
+    for scope in scopes:  # Winner unknown until A: bound by the slowest candidate per direction.
+        groups[f"B:{scope}"] = 3 * sum(max(estimates[f"target:{m}:{scope}:{t}"] for m in replay) for t in ("zh", "en"))
+    pair_bound = 3 * sum(max(estimates[f"target:{m}:{s}:{t}"] for m in replay for s in ["full", *scopes])
+                         for t in ("zh", "en"))
+    for fraction in ("05", "20", "15"):
+        groups[f"D:{fraction}"] = pair_bound
+    groups["C_optional_max18"] = 18 / 6 * pair_bound
+    runs_admitted = 6 + 3 + 24 + 24 + 18 + 18
+    final_per_run = 2 * 263 * val_window + restore_best + drive.get("measured_control_publish_seconds", 0) + 30
+    reserve = max(4 * 3600.0, 1.25 * runs_admitted * final_per_run + 3600)
+    final_test_direct = final_per_run
+    final_test_mbpa = 2 * 2 * 263 * local_query if local_query else None
+    manifest = {"schema_version": 1, "protocol_id": PROTOCOL_ID, "estimates_seconds": estimates,
+                "final_reserve_seconds": reserve, "reserve_bytes": int(args.reserve_gib * 2 ** 30),
+                "minimum_reserve_bytes": 40 * 2 ** 30,
+                "projected_job_bytes": int(3 * by_job["S-en-s31"]["checkpoint_disk_bytes"]["last"]
+                                           + 2 * by_job["S-en-s31"]["checkpoint_disk_bytes"]["best"]),
+                "expected_seconds": expected,
+                "scope": {"amendment": "r4_amendment1_mbpa_deferred_20261130", "deferred_methods": ["mbpa_speech"],
+                          "mbpa_admission": "blocked: no estimate entry and plans reject deferred methods",
+                          "final_reserve_runs": runs_admitted, "final_reserve_includes_mbpa": False},
+                "remote_resume_interval_seconds": args.remote_resume_interval, "retention_enabled": True,
+                "control_state": True,
+                "measurements": {"seconds_per_update": s_update, "smart_current_per_update": smart_current_per_update,
+                                 "lora_scope_rate_factor_vs_full_er": scopes, "joint_seconds_per_update": joint_rate,
+                                 "validation_seconds_per_window": val_window, "last_save_seconds": last_save,
+                                 "best_save_seconds": best_save, "mbpa_local_seconds_per_query": local_query,
+                                 "archive_bytes_per_run": archive_bytes, "archive_seconds_per_run": archive_seconds,
+                                 "drive": drive},
+                "group_projection_seconds": groups,
+                "final_test_projection_seconds": {"direct_per_run_including_restore": final_test_direct,
+                                                  "deferred_mbpa_local_per_run": final_test_mbpa},
+                "clock": {"started_unix": session["started_unix"], "deadline_unix": session["deadline_unix"],
+                          "computed_unix": time.time(),
+                          "remaining_hours": (session["deadline_unix"] - time.time()) / 3600}}
+    Path(args.output).write_text(json.dumps(manifest, indent=2))
+    print(json.dumps({"groups_hours": {k: round(v / 3600, 2) for k, v in groups.items()},
+                      "remaining_hours": round(manifest["clock"]["remaining_hours"], 2),
+                      "reserve_hours": round(reserve / 3600, 2)}, indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -343,8 +472,15 @@ def main():
     drive_parser = commands.choices["drive"]
     drive_parser.add_argument("--train-limit", type=int, default=3)
     drive_parser.add_argument("--interrupt-after", type=float, default=20.0)
+    estimate_parser = commands.add_parser("estimate")
+    estimate_parser.add_argument("--timing", type=Path, required=True)
+    estimate_parser.add_argument("--drive", type=Path)
+    estimate_parser.add_argument("--output", type=Path, required=True)
+    estimate_parser.add_argument("--session", type=Path, default=REPO / "runs/vast_v2/session.json")
+    estimate_parser.add_argument("--reserve-gib", type=float, default=40.0)
+    estimate_parser.add_argument("--remote-resume-interval", type=float, default=3600.0)
     args = parser.parse_args()
-    {"timing": timing, "drive": drive}[args.command](args)
+    {"timing": timing, "drive": drive, "estimate": estimate}[args.command](args)
 
 
 if __name__ == "__main__":
