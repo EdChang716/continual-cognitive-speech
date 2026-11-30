@@ -84,9 +84,12 @@ class LocalDirRemote:
         target = self._target(remote)
         return target.read_bytes() if target.is_file() else None
 
-    def list_files(self, remote: str) -> list[str]:
+    def list_files(self, remote: str, *, recursive: bool = False) -> list[str]:
         target = self._target(remote)
-        return sorted(p.name for p in target.iterdir() if p.is_file()) if target.is_dir() else []
+        if not target.is_dir():
+            return []
+        paths = target.rglob("*") if recursive else target.iterdir()
+        return sorted(str(p.relative_to(target)) for p in paths if p.is_file())
 
     def md5(self, remote: str) -> str | None:
         target = self._target(remote)
@@ -164,10 +167,11 @@ class RcloneRemote:
             raise RemoteError(f"rclone cat failed with status {result.returncode}")
         return result.stdout
 
-    def list_files(self, remote: str) -> list[str]:
-        result = self._run("lsf", self._path(remote), "--files-only", "--max-depth", "1")
+    def list_files(self, remote: str, *, recursive: bool = False) -> list[str]:
+        depth = ["--recursive"] if recursive else ["--max-depth", "1"]
+        result = self._run("lsf", self._path(remote), "--files-only", *depth)
         if result.returncode:
-            return []
+            raise RemoteError(f"rclone listing failed with status {result.returncode}")
         return sorted(line for line in (result.stdout or "").splitlines() if line)
 
     def md5(self, remote: str) -> str | None:

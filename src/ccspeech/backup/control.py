@@ -20,7 +20,7 @@ import subprocess
 import time
 import uuid
 
-from .snapshot import BackupError, file_digests
+from .snapshot import BackupError, file_digests, safe_relative
 
 CONTROL_FILES = ("protocol.json", "session.json", "operational.json")
 CONTROL_DIRS = ("control/plans", "selections", "groups", "reports")
@@ -83,46 +83,99 @@ def publish_control(root: Path, ledger, remote, *, staging: Path, code: dict | N
         manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
         (payload / "manifest.json").write_bytes(manifest_bytes)
         manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
-        if remote.read_bytes(f"{remote_base}/VERIFIED.json") is None:
+        receipt_bytes = remote.read_bytes(f"{remote_base}/VERIFIED.json")
+        if receipt_bytes is None:
             remote.copy_dir(payload, f"{remote_base}/payload")
             remote.check_dir(payload, f"{remote_base}/payload")
-            for entry in files:
-                if remote.md5(f"{remote_base}/payload/{entry['path']}") != entry["md5"]:
-                    raise BackupError(f"Control-state payload hash differs: {entry['path']}")
+        # A pre-existing receipt is not enough to acknowledge a retry: verify
+        # its manifest and every small control file before publishing a pointer.
+        if remote.read_bytes(f"{remote_base}/payload/manifest.json") != manifest_bytes:
+            raise BackupError("Remote control manifest differs from the proposed state")
+        for entry in files:
+            if remote.md5(f"{remote_base}/payload/{entry['path']}") != entry["md5"]:
+                raise BackupError(f"Control-state payload hash differs: {entry['path']}")
+        if receipt_bytes is None:
             receipt = temporary / "VERIFIED.json"
             receipt.write_text(json.dumps({"state_id": state_id, "manifest_sha256": manifest_sha,
                                            "verification": remote.verification_type}, sort_keys=True) + "\n")
             remote.copy_file(receipt, f"{remote_base}/VERIFIED.json")
+        receipt_bytes = remote.read_bytes(f"{remote_base}/VERIFIED.json")
+        if receipt_bytes is None or json.loads(receipt_bytes) != {
+                "state_id": state_id, "manifest_sha256": manifest_sha,
+                "verification": remote.verification_type}:
+            raise BackupError("Control-state receipt was not verified remotely")
         pointer = {"state_id": state_id, "manifest_sha256": manifest_sha, "campaign_id": ledger.campaign_id,
                    "published_unix": time.time()}
         name = f"{time.time_ns():020d}-{state_sha[:12]}.json"
         pointer_path = temporary / name
         pointer_path.write_text(json.dumps(pointer, sort_keys=True) + "\n")
         remote.copy_file(pointer_path, f"control/pointers/{name}")
+        if remote.read_bytes(f"control/pointers/{name}") != pointer_path.read_bytes():
+            raise BackupError("Control-state pointer was not verified remotely")
     finally:
         shutil.rmtree(temporary, ignore_errors=True)
     local = root / "control" / "last_published_state.json"
     local.parent.mkdir(parents=True, exist_ok=True)
-    local.write_text(json.dumps(pointer, sort_keys=True) + "\n")
+    pending = local.with_suffix(".json.part")
+    pending.write_text(json.dumps(pointer, sort_keys=True) + "\n")
+    os.replace(pending, local)
     return pointer
 
 
 def latest_verified_state(remote) -> tuple[dict, dict]:
-    """Newest pointer whose state receipt, manifest and payload hashes verify."""
+    """Newest pointer whose state receipt and manifest identity verify.
+
+    The bootstrap verifies all downloaded payload hashes before installing it.
+    """
     names = sorted((name for name in remote.list_files("control/pointers") if name.endswith(".json")),
                    reverse=True)
-    for name in names:
-        pointer = json.loads(remote.read_bytes(f"control/pointers/{name}"))
+    if not names:
+        raise BackupError("No verified campaign control state is available")
+    # A pointer is published last. Rolling back an invalid newest pointer to
+    # an older state could erase completed work or reopen the final-test gate.
+    try:
+        pointer = json.loads(remote.read_bytes(f"control/pointers/{names[0]}"))
         base = f"control/states/{pointer['state_id']}"
         receipt = remote.read_bytes(f"{base}/VERIFIED.json")
         manifest_bytes = remote.read_bytes(f"{base}/payload/manifest.json")
         if receipt is None or manifest_bytes is None:
-            continue
+            raise BackupError("Newest control-state pointer has missing verification evidence")
         digest = hashlib.sha256(manifest_bytes).hexdigest()
         if json.loads(receipt)["manifest_sha256"] != digest or pointer["manifest_sha256"] != digest:
-            continue
+            raise BackupError("Newest control-state pointer has inconsistent verification evidence")
         return pointer, json.loads(manifest_bytes)
-    raise BackupError("No verified campaign control state is available")
+    except (ValueError, KeyError, TypeError) as error:
+        raise BackupError("Newest control-state pointer is invalid; refusing an older state") from error
+
+
+def _snapshot_receipts(remote, ledger_data: dict) -> dict[str, bytes]:
+    """Fail closed if durable archives are newer than the recovered ledger.
+
+    A host can disappear between a verified archive and its control pointer.
+    Silently bootstrapping an older ledger would then reschedule completed work.
+    The operator must recover/publish the missing control generation instead.
+    """
+    observed = {name.split("/")[0] for name in remote.list_files("snapshots", recursive=True)
+                if len(name.split("/")) == 2 and name.endswith("/VERIFIED.json")}
+    snapshots = ledger_data["snapshots"]
+    unrepresented = sorted(snapshot for snapshot in observed
+                           if snapshots.get(snapshot, {}).get("state") != "verified")
+    if unrepresented:
+        raise BackupError("Remote verified snapshots are absent from the latest control state; "
+                          "bootstrap blocked to prevent retraining: " + ", ".join(unrepresented))
+    receipts = {}
+    for snapshot, record in snapshots.items():
+        if record["state"] != "verified":
+            continue
+        relative = f"snapshots/{snapshot}/VERIFIED.json"
+        content = remote.read_bytes(relative)
+        if content is None or hashlib.sha256(content).hexdigest() != record.get("receipt_sha256"):
+            raise BackupError(f"Snapshot receipt is missing or differs from the control ledger: {snapshot}")
+        receipt = json.loads(content)
+        if receipt.get("snapshot_id") != snapshot or receipt.get("manifest_sha256") != record["manifest_sha256"]:
+            raise BackupError(f"Snapshot receipt identity differs: {snapshot}")
+        receipts[f"backups/staging/{snapshot}/control/VERIFIED.json"] = content
+    return receipts
 
 
 def bootstrap_control(root: Path, remote, campaign_id: str) -> dict:
@@ -137,14 +190,25 @@ def bootstrap_control(root: Path, remote, campaign_id: str) -> dict:
     staging = root / "backups" / "staging" / f".bootstrap-{uuid.uuid4().hex}"
     try:
         for entry in manifest["files"]:
-            target = staging / entry["path"]
+            target = safe_relative(staging, entry["path"])
             remote.download_file(f"{base}/{entry['path']}", target)
             if file_digests(target) != (entry["sha256"], entry["md5"]):
                 raise BackupError(f"Downloaded control file differs: {entry['path']}")
-        for entry in manifest["files"]:
-            destination = root / entry["path"]
+        ledger_data = json.loads((staging / "ledger/ledger.json").read_text())
+        if ledger_data.get("campaign_id") != campaign_id:
+            raise BackupError("Recovered ledger belongs to another campaign")
+        receipts = _snapshot_receipts(remote, ledger_data)
+        for relative, content in receipts.items():
+            target = safe_relative(staging, relative)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+        # Install the ledger last, after deadline/configuration and receipts.
+        # A pre-commit interruption can safely retry without a partial ledger.
+        paths = [entry["path"] for entry in manifest["files"]] + list(receipts)
+        for relative in sorted(paths, key=lambda name: name == "ledger/ledger.json"):
+            destination = safe_relative(root, relative)
             destination.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(staging / entry["path"], destination)
+            os.replace(safe_relative(staging, relative), destination)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     return {"pointer": pointer, "code": manifest["code"], "files": len(manifest["files"])}

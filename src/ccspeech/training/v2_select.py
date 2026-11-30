@@ -259,7 +259,7 @@ def _final_test(campaign: Campaign, job: dict) -> dict:
     # Verify every weight/buffer SHA BEFORE opening locked labels.
     best = campaign.verified_local(job["key"], f"{record['directory']}/stage/best.pt")
     source = campaign.source_artifacts(job) if job["kind"] == "target" else None
-    campaign.ledger.mark_final_test_opened()
+    campaign.lock_final_test()
     output = directory / "test"
     config = engine_config(campaign.protocol, job)
     test = load_split(config, "test", allow_test_labels=True)

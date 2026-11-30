@@ -25,6 +25,7 @@ import json
 import math
 from pathlib import Path
 import shutil
+import threading
 import time
 
 import numpy as np
@@ -99,6 +100,7 @@ class Campaign:
         if not protocol["smoke"] and self.minimum_reserve < 40 * GIB:
             raise ValueError("Research campaigns keep at least 40 GiB free")
         self._recovered = False
+        self._control_lock = threading.RLock()
         self.control = self.root / "control"
         self._write_control(session)
 
@@ -130,10 +132,41 @@ class Campaign:
         self.code = code_identity()
         atomic_json(self.control / "code.json", self.code)
 
+    def _mark_control_pending(self, reason: str) -> None:
+        """Persist intent before an archive/lock can outlive its control state."""
+        if self.operational.get("control_state", True):
+            from .state import atomic_json
+            atomic_json(self.control / "pending_control.json", {
+                "schema_version": 1, "reason": reason, "campaign_id": self.campaign_id})
+
     def publish_control_state(self) -> dict | None:
         if not self.operational.get("control_state", True):
             return None
-        return publish_control(self.root, self.ledger, self.remote, staging=self.staging, code=self.code)
+        with self._control_lock:
+            self._mark_control_pending("control_publication")
+            pointer = publish_control(self.root, self.ledger, self.remote, staging=self.staging, code=self.code)
+            # A failed transfer/read-back leaves the intent intact across a
+            # process restart. Clear it only after the remote pointer verifies.
+            (self.control / "pending_control.json").unlink()
+            for snapshot_id, record in self.ledger.read()["snapshots"].items():
+                if record["state"] == "verified":
+                    shutil.rmtree(self.staging / snapshot_id / "payload", ignore_errors=True)
+            return pointer
+
+    def lock_final_test(self) -> None:
+        """Make the irreversible test-access gate durable before reading labels.
+
+        A retry publishes the lock even when it was already set locally by an
+        interrupted attempt. Fresh-root bootstrap therefore cannot unlock a
+        campaign after labels have been exposed.
+        """
+        if not self.operational.get("control_state", True):
+            raise AdmissionError("Durable control-state backup is required before final-test access")
+        self.worker.wait()
+        with self._control_lock:
+            self._mark_control_pending("final_test_lock")
+            self.ledger.mark_final_test_opened()
+            self.publish_control_state()
 
     @classmethod
     def bootstrap(cls, protocol: dict, root: Path, *, remote, operational: dict | None = None, **kwargs) -> "Campaign":
@@ -255,6 +288,7 @@ class Campaign:
     # ------------------------------------------------------------ backups
     def _publish(self, snapshot_dir: Path) -> None:
         started = time.perf_counter()
+        self._mark_control_pending("snapshot_publication")
         record = publish_snapshot(snapshot_dir, self.remote, self.ledger)
         manifest = record["manifest"]
         with self.ledger.transaction() as data:
@@ -270,11 +304,12 @@ class Campaign:
             with self.ledger.transaction() as data:
                 data.setdefault("groups", {})[manifest["job_key"]] = {"snapshot_id": manifest["snapshot_id"],
                                                                      "state": "verified"}
-        # Completed upload staging is an eligible local copy once verified.
-        shutil.rmtree(Path(snapshot_dir) / "payload", ignore_errors=True)
         # After every verified archive barrier, publish the control state so a
         # fresh root can discover this progress (ledger, deadline, plans...).
+        # Payload cleanup happens only after that control acknowledgment.
         self.publish_control_state()
+        if not self.operational.get("control_state", True):
+            shutil.rmtree(Path(snapshot_dir) / "payload", ignore_errors=True)
 
     def _submit(self, snapshot_dir: Path, *, barrier: bool) -> None:
         self.worker.wait()  # At most one pending/in-flight snapshot.
@@ -392,6 +427,8 @@ class Campaign:
 
     def admit_group(self, name: str, jobs: list[dict]) -> dict:
         self.assert_training_allowed()
+        if (self.control / "pending_control.json").exists() and not self.worker.busy:
+            self.ensure_recovered()
         if self.worker.error is not None:
             raise AdmissionError("A backup failed; new work is blocked until it is resolved")
         outstanding = self.outstanding_backups()
@@ -451,10 +488,18 @@ class Campaign:
             return self._run_job(job)
 
     def ensure_recovered(self) -> dict | None:
-        if self._recovered:
+        pending_control = self.control / "pending_control.json"
+        if self._recovered and (not pending_control.exists() or self.worker.busy):
             return None
-        recover_evictions(self.root, self.ledger, self.remote)
         result = self.recover_backups()
+        if pending_control.exists():
+            try:
+                self.publish_control_state()
+            except Exception as error:
+                raise AdmissionError(f"Outstanding control-state backup still fails: {error}") from error
+        if self.worker.error is not None and not self.worker.busy:
+            self.worker.clear_error()  # Persisted archive/control recovery succeeded.
+        recover_evictions(self.root, self.ledger, self.remote)
         self._recovered = True
         return result
 
@@ -793,6 +838,8 @@ class Campaign:
     def sweep_evictions(self) -> list[str]:
         if not self.operational.get("retention_enabled", False):
             return []
+        if (self.control / "pending_control.json").exists():
+            return []  # Keep local copies until their durable control acknowledgment.
         recover_evictions(self.root, self.ledger, self.remote)
         evicted = []
         for key, record in self.ledger.read()["jobs"].items():
@@ -886,6 +933,7 @@ class Campaign:
                 "uploaded_bytes": data["transfer"]["uploaded_bytes"],
                 "evicted_files": sum(f.get("residency") == "evicted" for j in jobs.values() for f in j["files"].values()),
                 "final_test_opened": data["final_test_opened"],
+                "control_state_pending": (self.control / "pending_control.json").exists(),
                 "deadline_unix": None if self.session is None else self.session["deadline_unix"]}
 
 
