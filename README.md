@@ -4,7 +4,7 @@
 
 The current project focuses on **English ↔ Mandarin normal cognition / mild cognitive impairment (MCI)** classification with **MCIVoice CAF (Whisper encoder + decoder, audio + matched transcript)**. Compare bounded replay, historical predictions, query-local adaptation and selective parameter updates under domain-incremental learning. Amazon ↔ Yelp review classification remains an optional later extension; it is not a prerequisite for speech experiments.
 
-**Implemented:** data download/restore, training-ready speech windows and matched ASR text, ER/DER++/MbPA++-style experiments, smart replay, baselines, LoRA/module/frequency ablations, percentage memory budgets, measured pilot planning, resumable priority execution, validation selection, and separate final-test evaluation. **407 tests pass**, including actual tiny BERT and multimodal Whisper models; a real pretrained BERT CPU pilot also passed. Speech v3 includes completed local Whisper re-transcription and quality comparisons. Full pretrained classifier GPU experiments and research results have not yet been run. See [verification](docs/verification.md). This is a controlled adaptation of the papers, not reproduction of their published benchmark scores or a full Nested Learning/HOPE implementation.
+**Implemented:** data download/restore, training-ready speech windows and matched ASR text, ER/DER++/MbPA++-style experiments, smart replay, baselines, LoRA/module/frequency ablations, percentage memory budgets, measured pilot planning, resumable priority execution, validation selection, and separate final-test evaluation. **433 tests passed after the v4 preprocessing update**, including actual tiny BERT and multimodal Whisper models, short-tail filtering and portable regeneration. A real pretrained BERT CPU pilot also passed in the earlier baseline. Speech v3 includes completed local Whisper re-transcription and quality comparisons. Full pretrained classifier GPU experiments and research results have not yet been run. See [verification](docs/verification.md). This is a controlled adaptation of the papers, not reproduction of their published benchmark scores or a full Nested Learning/HOPE implementation.
 
 **Start with the speech experiments**, following the instructor's feedback: finish English-only, Mandarin-only, both sequential orders, joint training, and the module/memory ablations before moving to review text. The text implementation and data remain available for the second stage.
 
@@ -17,6 +17,8 @@ Give Claude **[the Vast.ai implementation and execution handoff](docs/claude_vas
 Revision2 fixes joint training to the inherited English-base optimizer/schedule (LR1e-4, WD.01, StepLR2/.1), with **three seed runs and no LR calibration**. The full plan requires63 training trajectories through B,81 through D and81–99 including optional C; inference/pilots are accounted separately.
 
 Revision3 keeps those research settings and uses **one GPU with a 200GB local working cache**. Keep the six source best checkpoints and replay states locally; upload completed runs to Drive, verify their contents, then evict eligible inactive local checkpoint copies. Restore archived runs for evaluation without retraining. The required archive ledger, bounded upload queue, at-least40GiB free-space reserve and verified cleanup are part of the Claude implementation handoff, not existing automatic cleanup. Remote results remain preserved.
+
+Revision 4 (`speech_vast_v2_20261130_r4`) selects **speech_v4**: remove a final window shorter than 15 seconds only when that recording has an earlier window; retain whole recordings shorter than 15 seconds. Source audio, ASR, participant splits and quarantine decisions remain unchanged. The source-window counts and replay capacities change accordingly. Operational revision 3's one-GPU/200GB storage policy remains in force. Every new runner configuration must explicitly select v4; historical staged-v1 specs and results retain their original v3 contract.
 
 The [parameter evidence](docs/speech_parameter_provenance.md) distinguishes historical full-FT/LoRA recipes and TEST-assisted parameter selection from this task's new validation-only decisions. Seeds are a reused predesignated panel, not the best-scoring three. The [backup instructions](docs/vast_backup_protocol.md) include SSH, headless rclone authorization, immutable checkpoint snapshots and restore. Results belong in [this designated Drive folder](https://drive.google.com/drive/folders/1yyABhPdYVpq1IeAAAVbW46aiykfgDWGf?usp=sharing); input data remain in the separate dataset folder below. Back up each source/run immediately, then each complete method group.
 
@@ -42,17 +44,17 @@ Follow-up plans require complete, hash-verified validation evidence and immutabl
 | --- | ---: | ---: | ---: | --- |
 | Amazon Review Full | 115,000 | 10,000 | 7,600 | Review; five rating classes |
 | Yelp Review Full | 115,000 | 10,000 | 7,600 | Review; five rating classes |
-| TAUKADIAL speech v3 | 692 / 102 | 196 / 26 | 303 / 39 | Windows / participants; NC vs MCI |
+| TAUKADIAL speech v4 | 575 / 102 | 170 / 26 | 263 / 39 | Windows / participants; NC vs MCI |
 
-All **507 complete TAUKADIAL candidate recordings** remain in the private portable source package. The default model inputs contain **482 recordings, 167 participants and 1,191 windows**; 25 unresolved English recordings are quarantined for review. This leaves one training and one test participant without eligible audio, so this subset must not be presented as the full 169-participant benchmark. Split by participant precedes segmentation.
+All **507 complete TAUKADIAL candidate recordings** remain in the private portable source package. The v4 model inputs contain **482 recordings, 167 participants and 1,008 windows**; 25 unresolved English recordings remain quarantined for review. Removing 183 short terminal tails loses no eligible recording or participant. This leaves the same one training and one test participant without eligible audio as v3, so this subset must not be presented as the full 169-participant benchmark. Split by participant precedes segmentation.
 
-Inputs are **16 kHz mono PCM16, 30-second windows, 27-second stride (10% overlap)**. All nonempty short recordings and tails are retained at their actual length; the model pads them during collation. Participant extraction uses source-reference and acoustic evidence, with conservative recovery of clipped Mandarin speech. All model audio comes from TAUKADIAL. The 149 changed recordings were re-transcribed locally with pinned Whisper-large-v3; the other 358 reuse ASR only with byte-identical audio. Window text is matched to ASR word timestamps on the same cleaned-audio clock. It is not a human-corrected transcript or GPT matching. One 6.132-second validation tail has empty ASR text and remains explicitly flagged. See the [v3 processing and usage guide](docs/speech_preprocessing_v3.md).
+Inputs are **16 kHz mono PCM16, 30-second windows, 27-second stride (10% overlap)**. V4 removes only terminal windows shorter than 15 seconds after an earlier window; all 18 whole-recording windows under 15 seconds remain at their actual length, and the model pads during collation. Exactly-15-second windows remain. Participant extraction and source ASR are inherited unchanged from v3: 149 changed recordings were re-transcribed locally with pinned Whisper-large-v3, and 358 reused ASR with byte-identical audio. V4 requires no ASR rerun. Window text uses ASR word timestamps on the cleaned-audio clock, not human correction or GPT matching. The 6.132-second validation tail with empty ASR text is removed. See the [v4 processing and usage guide](docs/speech_preprocessing_v4.md); v3 remains preserved separately.
 
 A [source-transcript audit](docs/transcript_comparison.md) compares all507 recordings with their matched Chou/Delaware references, separating raw ASR, candidate ASR, and retained-window coverage. The private report flags discrepancies; it does not certify speaker purity.
 
 An [original-audio audit](docs/audio_identity.md) separately checks source waveform identity and time offsets. Chou recordings align at zero offset; most Delaware recordings are crops of longer sessions, with six edited-task exceptions in the prior crosswalk. CHAT timestamps must use their verified media clock, which can differ from the raw-WAV clock. Local Chou references are untimed CSV text.
 
-The [final-source-reference audit](docs/source_cut_validation.md) established the v2 baseline against the user's final Chou texts and old windows. The v3 comparison holds references fixed: Chinese validation CER changes from **15.65% to 14.36%**; English validation WER remains **9.11%** because its eligible audio is unchanged. English comparisons use verified clip-scope references, since final Delaware task audio has additional edits. Full v3 window coverage preserves every source ASR word index after overlap deduplication. These scores measure content agreement, not independently verified speaker purity; reference-assisted extraction and unresolved boundaries remain documented limitations.
+The [final-source-reference audit](docs/source_cut_validation.md) established the v2 baseline against the user's final Chou texts and old windows. The historical v3 comparison holds references fixed: Chinese validation CER changes from **15.65% to 14.36%**; English validation WER remains **9.11%** because its eligible audio is unchanged. English comparisons use verified clip-scope references, since final Delaware task audio has additional edits. Full v3 window coverage preserves every source ASR word index after overlap deduplication. **These historical scores do not measure v4's retained-window union**, which changes when tails are removed. Source ASR remains unchanged, but any v4 coverage/WER/CER claim requires a separate versioned audit. These scores measure content agreement, not independently verified speaker purity; reference-assisted extraction and unresolved boundaries remain documented limitations.
 
 Text preparation preserves full raw sources, uses deterministic balanced splits, and filters normalized duplicates across domains and splits. Official speech-test diagnoses stay under `data/locked/`; training never opens them. The main speech classifier consumes **both audio and its matched ASR transcript**, using MCIVoice CAF with explicit padding masks. All baseline and CL comparisons share this architecture. See [architecture and porting details](docs/mcivoice_architecture.md); the earlier audio-only campaign remains available separately as `configs/campaigns/speech_priority.json`.
 
@@ -77,34 +79,32 @@ Data-only installation remains available as `python -m pip install -e '.[dev]'`;
 
 ## 2. Download and restore data
 
-Use the owner-restricted [dataset_CL Drive folder](https://drive.google.com/drive/folders/1F8PnLDto77jWNNTvXChJH-DefKO3Z6Gp). For speech, download **`speech_data_v3.zip`**, `README_DATA_v3.md` and `SHA256SUMS_v3` into `artifacts/data_v3/`. The optional `text_data_v1.zip` contains review text; `taukadial_data_v1.zip` contains original raw speech for additional audits. Checksums are committed in [release_v3.json](configs/data/release_v3.json).
+Use the owner-restricted [dataset_CL Drive folder](https://drive.google.com/drive/folders/1F8PnLDto77jWNNTvXChJH-DefKO3Z6Gp). For speech, use **`speech_data_v4.zip`**, `README_DATA_v4.md` and `SHA256SUMS_v4` in `artifacts/data_v4/`. The integrity authority is [release_v4.json](configs/data/release_v4.json); verify release publication and its exact hash before downloading. These instructions alone do not certify that a release has been uploaded. The optional `text_data_v1.zip` contains review text; `taukadial_data_v1.zip` contains original raw speech for additional audits.
 
 On a headless server, configure an authorized Google Drive `rclone` remote using [these instructions](docs/data_access.md), then:
 
 ```bash
-bash scripts/download_from_drive.sh gdrive 3 speech_v3
-python scripts/restore_data.py --release 3 --dataset speech_v3
+bash scripts/download_from_drive.sh gdrive 4 speech_v4
+python scripts/restore_data.py --release 4 --dataset speech_v4
 # Optional: download and restore text + speech training inputs.
-bash scripts/download_from_drive.sh gdrive 3 training
-python scripts/restore_data.py
+bash scripts/download_from_drive.sh gdrive 4 training
+python scripts/restore_data.py --release 4 --dataset training
 # Optional: download and restore all inputs, including raw TAUKADIAL.
-bash scripts/download_from_drive.sh gdrive 3 all
-python scripts/restore_data.py --dataset all
+bash scripts/download_from_drive.sh gdrive 4 all
+python scripts/restore_data.py --release 4 --dataset all
 ```
 
-Restore verifies archive and per-file hashes and refuses conflicting local data. It includes the source audio and sanitized word/time maps needed to regenerate speech inputs without the old workstation project, ASR models, or an API:
+Restore verifies archive and per-file hashes and refuses conflicting local data. Normal v4 use restores prepared windows and runs the dedicated data preflight; it does not regenerate ASR or run a legacy campaign:
 
 ```bash
-python -m ccspeech.data.speech_v3 prepare --data-root data
-python -m ccspeech.training.staged plan --spec configs/campaigns/speech_staged.json --stage core --output runs/plans/staged/core
-python -m ccspeech preflight --config runs/plans/staged/core/0018.json
+python -m ccspeech preflight --config configs/experiments/speech_v4_preflight.json
 # After restoring the optional text package:
 python -m ccspeech preflight --config configs/experiments/text_derpp.json
 ```
 
 Preflight verifies split separation and speech WAV hashes without loading models or test labels. Keep around **20 GB for the data, bundles, and package dependencies**, plus model caches and checkpoints. Full suites accumulate substantially more checkpoint storage; see [experiment execution and costs](docs/experiments.md).
 
-The model loader reads `data/processed/speech_v3/{train,validation,test}.csv`; audio paths are relative to `data/`. Detailed word times and original-audio time maps are in `segments.jsonl`; review-only sources are in `quarantined_recordings.jsonl`. Quality comparisons are in `data/reports/speech_v3/quality/`. Do not add quarantined sources to model CSVs or combine v2/v3 windows. All current speech configs explicitly select v3; the [v3 guide](docs/speech_preprocessing_v3.md) also documents how to reproduce v2.
+New Vast configurations read `data/processed/speech_v4/{train,validation,test}.csv`; audio paths are relative to `data/`. Detailed word/time provenance and the release audit remain versioned. Do not add quarantined sources or combine v3/v4 windows. Historical campaign/suite specs still select v3, and generic fallbacks may select v2: every new runner config must explicitly select v4 and verify its manifest hashes/counts. The dedicated v4 preflight is an input check, not the new research runner. See the [v4 guide](docs/speech_preprocessing_v4.md) for regeneration prerequisites and the preserved [v3 guide](docs/speech_preprocessing_v3.md) for historical reproduction.
 
 ## 3. Legacy staged-v1 pilot examples
 
@@ -124,7 +124,7 @@ For this legacy protocol, timing estimation and group admission are documented i
 
 ## 4. Optional earlier text and encoder-only suites
 
-The following generic suites predate the prioritized MCIVoice campaign. They remain available for separate experiments; use the campaign above for the current audio-plus-transcript project. The standalone `configs/experiments/speech_*.json` examples also retain the earlier encoder-only architecture.
+The following generic suites predate the prioritized MCIVoice campaign. They remain available for separate experiments; use the Vast handoff above for the current audio-plus-transcript project. The legacy `speech_derpp.json` and `speech_pilot.json` standalone examples retain the earlier encoder-only architecture; `speech_v4_preflight.json` is the separate current-data input check.
 
 | Family | What it compares |
 | --- | --- |
@@ -177,6 +177,6 @@ artifacts/                 Downloaded release/model caches (ignored)
 runs/                      Private checkpoints, predictions, reports (ignored)
 ```
 
-[Experiment protocol](docs/experiments.md) · [Methods](docs/methods.md) · [Models](docs/models.md) · [Speech v3](docs/speech_preprocessing_v3.md) · [Local ASR](docs/local_asr.md) · [Text protocol](docs/text_protocol.md) · [Drive/RunPod access](docs/data_access.md)
+[Experiment protocol](docs/experiments.md) · [Methods](docs/methods.md) · [Models](docs/models.md) · [Speech v4](docs/speech_preprocessing_v4.md) · [Historical speech v3](docs/speech_preprocessing_v3.md) · [Local ASR](docs/local_asr.md) · [Text protocol](docs/text_protocol.md) · [Private data access](docs/data_access.md)
 
 Language, recruitment cohort/site, and picture task differ together in TAUKADIAL. Report cohort adaptation without attributing effects solely to language. Historical data remain available for the joint-training reference; the online memory limit is an experimental restriction. Keep clinical data and participant-level outputs private. Dataset access and redistribution rights remain governed by their providers.

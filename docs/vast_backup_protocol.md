@@ -87,17 +87,14 @@ Before training, perform a small nonclinical upload/download verification in a u
 After installing this repository's dependencies, run:
 
 ```bash
-bash scripts/download_from_drive.sh cl_data 3 speech_v3
-python scripts/restore_data.py --release 3 --dataset speech_v3
+bash scripts/download_from_drive.sh cl_data 4 speech_v4
+python scripts/restore_data.py --release 4 --dataset speech_v4
+python -m ccspeech preflight --config configs/experiments/speech_v4_preflight.json
 ```
 
-`configs/data/release_v3.json` is the integrity authority. Its `speech_data_v3.zip` SHA256 is:
+`configs/data/release_v4.json` is the integrity authority for `speech_data_v4.zip`; use its exact SHA256 rather than a copied hash from an older handoff. Confirm that this release has been published and verify the downloaded archive and members. These setup instructions do not themselves establish upload verification.
 
-```text
-3f838ef1b492d0bb576a2bd9cdbd8be259b24b281f8bfac3c6363352f6992f23
-```
-
-Restoration verifies the archive and members. Run preflight with an actual generated research config before training. The planned inputs are TAUKADIAL audio with matched transcripts, maximum 30-second windows and 27-second stride. Do not download review data, rerun ASR, replace audio with Chou/Delaware recordings, or inspect locked test labels during setup. See [data access](data_access.md) and [speech v3](speech_preprocessing_v3.md).
+The standalone v4 preflight checks inputs. Run preflight again with an actual generated research config before training, explicitly selecting `processed/speech_v4` and the new manifest hashes/counts. The active planning identity is `speech_vast_v2_20261130_r4`; this data revision leaves the operational revision 3 storage policy unchanged. Inputs remain TAUKADIAL audio with matched transcripts, maximum 30-second windows and 27-second stride. V4 removes only terminal windows under 15 seconds after an earlier window, preserving short whole recordings. It has 575 train, 170 validation and 263 test windows; participant splits and source ASR remain unchanged. Do not download review data, rerun ASR, replace audio with Chou/Delaware recordings, or inspect locked test labels during setup. See [data access](data_access.md) and [speech v4](speech_preprocessing_v4.md). Preserve historical v3 archives and results under their original identities.
 
 ## 4. Upload boundaries and ownership
 

@@ -13,7 +13,7 @@ from .download import sha256_file
 
 MANIFEST = "BUNDLE_MANIFEST.json"
 ALLOWED_ROOTS = {"raw", "processed", "locked", "reports", "sources"}
-SPEECH_BUNDLES = {"speech_v2", "speech_v3"}
+SPEECH_BUNDLES = {"speech_v2", "speech_v3", "speech_v4"}
 
 
 def safe_destination(root: Path, name: str) -> Path:
@@ -41,8 +41,19 @@ def source_files(root: Path, dataset: str) -> list[Path]:
         ] + [f"processed/text/{domain}/{split}.parquet"
              for domain in ("amazon", "yelp") for split in ("train", "validation", "test")]
     elif dataset in SPEECH_BUNDLES:
+        # V4 filters the exported windows, not the participant source audio/ASR.
+        # Preserve those V3 candidates and V4 provenance so the export can be
+        # regenerated without shipping a duplicate set of V3 window WAVs.
+        source_versions = ("speech_v3", "speech_v4") if dataset == "speech_v4" else (dataset,)
+        if dataset == "speech_v4":
+            if not any((root / "sources/speech_v3/records").glob("*.json")):
+                raise FileNotFoundError("speech_v4 requires sources/speech_v3/records")
+            if not (root / "sources/speech_v4/provenance.json").is_file():
+                raise FileNotFoundError("speech_v4 requires sources/speech_v4/provenance.json")
+        folders = [f"sources/{version}" for version in source_versions]
+        folders += [f"processed/{dataset}", f"reports/{dataset}"]
         prefixes = [str(path.relative_to(root))
-                    for folder in (f"sources/{dataset}", f"processed/{dataset}", f"reports/{dataset}")
+                    for folder in folders
                     for path in sorted((root / folder).rglob("*")) if path.is_file()]
         if not prefixes or not (root / f"processed/{dataset}/train.csv").is_file():
             raise FileNotFoundError(f"Prepared {dataset} is unavailable")

@@ -1,0 +1,38 @@
+{
+  "release": "data_v4",
+  "created": "2026-11-30",
+  "split_seed": 42,
+  "drive_folder_id": "1F8PnLDto77jWNNTvXChJH-DefKO3Z6Gp",
+  "access": "restricted_owner_only",
+  "bundles": [
+    {
+      "dataset": "text",
+      "file": "text_data_v1.zip",
+      "size_bytes": 1061304933,
+      "sha256": "5b42402e61ef9e2ab3eabba22c36a21013de3bfd8ce3a99681ffadcff5bce975",
+      "members": 12
+    },
+    {
+      "dataset": "taukadial",
+      "file": "taukadial_data_v1.zip",
+      "size_bytes": 2659945299,
+      "sha256": "9d7c97d5b888f823d224c6d7f3adf82480de906455e17c0ef19c35c45d1f50f2",
+      "members": 11
+    },
+    {
+      "file": "speech_data_v4.zip",
+      "size_bytes": 1354344873,
+      "sha256": "4b1b3e3d65ca8b3dffd23c8836ca9207b4c48bcddf69de21e078ab2e4fd2459d",
+      "dataset": "speech_v4",
+      "members": 3054
+    }
+  ],
+  "protocol": "Text v1 and raw TAUKADIAL v1 unchanged. Speech v4 removes only final windows strictly shorter than15seconds when an earlier window from the same recording exists, preserving whole short recordings. Unchanged v3 participant candidates/ASR, original splits and quarantine. 1008windows/482recordings/167participants;183tails removed,18short whole recordings retained. No test diagnoses used for preprocessing.",
+  "speech_window_policy": {
+    "window_seconds": 30,
+    "stride_seconds": 27,
+    "min_tail_seconds": 15,
+    "short_recording_policy": "preserve",
+    "parent_dataset_version": "speech_v3"
+  }
+}

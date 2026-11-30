@@ -1,5 +1,13 @@
 # Verification record
 
+## Speech v4 short-tail revision — 2026-11-30
+
+- The user requested removing final windows shorter than15seconds. The active tail-only policy preserves whole short recordings and exactly15-second windows;30-second maximum and27-second stride remain fixed. Version3 artifacts remain separate.
+- **433 automated tests passed** in the local Python3.12 training environment, including14 new v4 tests. They cover exact threshold behavior, unchanged parent data and retained WAV bytes, test-header diagnosis rejection, corrupted/missing/extra source files, quarantine, and a complete v4 package restore→v3 regeneration→v4 regeneration without raw archives or duplicate v3 windows.
+- **Actual Vast export produced1008windows from482recordings/167participants**:575 train,170validation,263test. It removed183 short tails and retained18short whole recordings. All retained windows have nonempty matched ASR. No ASR rerun, speaker reclassification, participant reassignment or model training occurred.
+- **The1,354,344,873-byte ZIP and all3054 member hashes passed restoration verification on Vast.** Data-only preflight matched train English266/Mandarin309 and validation71/99, resolved10% English-source memory to27, and read no locked test diagnoses. The committed release manifest pins the archive; the active protocol additionally pins both training/validation manifest hashes.
+- Historical v3 WER/CER figures do not measure v4's retained-window union. This data revision and the existing code tests do not certify the still-required Vast v2 runner integration, GPU timings, checkpoint backup hooks or research results.
+
 ## Fixed joint recipe revision — 2026-11-30
 
 - At the user's request, revision2 removes joint LR candidates/calibration and fixes the inherited English-base optimizer/schedule for seeds31/42/200. Source weights, full-FT choice, common binary architecture/CE and other method groups are unchanged.

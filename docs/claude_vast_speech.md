@@ -4,6 +4,8 @@ You are working on the GPU instance Edward has opened. Prepare and run the cours
 
 **Operational revision 3 uses one GPU and approximately 200 GB of local working storage.** Archive complete results to the designated private Drive and evict eligible local checkpoint copies only after integrity verification, as specified below. This does not change the research parameters, three seeds, both orders, stage priorities or existing 48-hour deadline. Do not launch a second GPU worker or assume two GPUs were rented. The archive-aware queue and retention manager still need implementation and testing.
 
+The active planning identity is `speech_vast_v2_20261130_r4`, with **data release 4 / speech_v4**. Remove only terminal windows shorter than 15 seconds after an earlier window from the same recording; preserve whole recordings under 15 seconds. This changes window counts and replay capacities, not source ASR, participant splits or quarantine decisions. Keep operational revision 3's storage policy and the persisted session deadline.
+
 Read these files after cloning:
 
 1. `AGENTS.md`.
@@ -11,7 +13,7 @@ Read these files after cloning:
 3. `configs/protocols/speech_vast_v2.json` — machine-readable planning contract, **not an existing engine config**.
 4. `docs/speech_parameter_provenance.md` — verified prior settings, source versions and limits.
 5. `docs/vast_backup_protocol.md` — authentication, immutable uploads and recovery.
-6. `docs/mcivoice_architecture.md`, `docs/speech_preprocessing_v3.md`, `docs/verification.md` — implemented foundations. Where old staged-v1 defaults conflict, v2 governs the new campaign; preserve old results as their original protocol.
+6. `docs/mcivoice_architecture.md`, `docs/speech_preprocessing_v4.md`, `docs/verification.md` — architecture, current data contract and versioned verification evidence. Where old staged-v1 defaults conflict, the active Vast contract governs the new campaign; preserve old results as their original protocol.
 
 Dataset input Drive: **https://drive.google.com/drive/folders/1F8PnLDto77jWNNTvXChJH-DefKO3Z6Gp**
 
@@ -60,13 +62,16 @@ export HF_HOME="$PWD/artifacts/huggingface"
 export TOKENIZERS_PARALLELISM=false
 python -m pytest -q
 
-bash scripts/download_from_drive.sh cl_data 3 speech_v3
-python scripts/restore_data.py --release 3 --dataset speech_v3
+bash scripts/download_from_drive.sh cl_data 4 speech_v4
+python scripts/restore_data.py --release 4 --dataset speech_v4
+python -m ccspeech preflight --config configs/experiments/speech_v4_preflight.json
 ```
 
-Do not restart the deadline on resume or at each phase. The last implementation test baseline was 407 passing tests, but run the suite on the actual updated environment; a historical count is not a fresh result. CUDA must work with the pinned packages and actual GPU. Do not silently use CPU or randomly initialized Whisper for research.
+Do not restart the deadline on resume or at each phase. The latest local implementation test baseline is 433 passing tests after the v4 update, but run the suite on the actual updated environment; a historical count is not a fresh result. CUDA must work with the pinned packages and actual GPU. Do not silently use CPU or randomly initialized Whisper for research.
 
-Restore verifies `speech_data_v3.zip` SHA256 `3f838ef1b492d0bb576a2bd9cdbd8be259b24b281f8bfac3c6363352f6992f23` and its members. Do not fetch Amazon/Yelp, redo ASR or substitute Chou/Delaware audio/transcripts. All actual audio remains TAUKADIAL-derived. Preflight a generated v2 research config after the following implementation work. Training is 692 windows/102 people, validation 196/26, test 303/39; validation-only initialization must not open locked test diagnoses.
+Restore verifies `speech_data_v4.zip` against the authoritative SHA256 in `configs/data/release_v4.json` and checks its members. Confirm that this exact release has been published; the handoff does not itself verify an upload. Do not fetch Amazon/Yelp, redo ASR or substitute Chou/Delaware audio/transcripts. All actual audio remains TAUKADIAL-derived. Training is **575 windows / 102 people** (266 English, 309 Mandarin), validation **170 / 26** (71 English, 99 Mandarin), and test **263 / 39** (142 English, 121 Mandarin). Validation-only initialization must not open locked test diagnoses.
+
+The standalone v4 preflight checks inputs; it is not the executable research plan. After implementing the runner, preflight an actual generated research config too. Every new config must explicitly set `data.speech_dir` to `processed/speech_v4` and pin the new train/validation hashes and counts. Historical campaign/pilot code pins v3, and generic fallbacks may select v2; do not reuse those identities or cached weights as v4. V3 source ASR and quality reports remain historical: their WER/CER values do not evaluate v4's retained-window union. The empty-text 6.132-second validation tail is removed by the new rule.
 
 ## 3. Implement the missing v2 pieces before research runs
 
@@ -74,6 +79,7 @@ Keep data, models, methods, training, evaluation and backup/orchestration separa
 
 | Required change | Existing code to extend / acceptance condition |
 |---|---|
+| Explicit v4 data contract | New runner configs select `processed/speech_v4`; preflight rejects old/mismatched manifest hashes and counts, validates the tail-only rule, and preserves short whole recordings; historical v3 specs/results remain separate |
 | Explicit source phase | `training/engine.py`: train six independent source trajectories once; source cache excludes target method/scope/LR and memory capacity |
 | Baseline reuse | Single-language result rows evaluate those same source checkpoint hashes; no separate `reference-en/zh` training |
 | Four initial memory states | Source epoch-1 logits/keys feed 5/10/15/20% reservoirs without changing training RNG; persist outside the shared weight identity |
@@ -101,9 +107,11 @@ Historical coefficients are starting priors. Source/method papers are reference 
 
 Implement focused tests for changed semantics, then run the full suite. Minimum meaningful checks:
 
+- V4 retains exactly 266/309 TRAIN and 71/99 validation windows, with unchanged participant splits. Drop only final windows strictly under 15 seconds after an earlier window; retain exactly-15-second windows and short whole recordings. Training preflight never opens locked test labels. Old v3 hashes, source caches or timing results cannot pass as v4 evidence.
 - Different target methods/scopes/capacities use byte-identical source weights for the same source language/seed. Changing source data/model/training invalidates reuse. Three seeds are genuinely distinct fits.
 - Source-only predictions are identical to the corresponding single-language baseline artifacts; branch training cannot change them.
 - Every capacity has the expected source count; initial same-budget memory entries/logits/keys match across methods. Reservoir construction does not perturb source optimizer/dropout RNG. Repeated epochs do not duplicate admission.
+- Capacity values at 5/10/15/20% are English 14/27/40/54 and Mandarin 16/31/47/62. At one sparse replay trigger per 100 unique target windows, English→Mandarin triggers three times and Mandarin→English twice; later epochs do not retrigger on revisits.
 - Target optimizer/scheduler reset is identical across methods. Source/target resume restores cursor, optimizer/scheduler, loss counters, memory and RNG; an interrupted fixture matches uninterrupted execution.
 - StepLR and minimum-epoch/patience behavior are active, not ignored fields. Selection uses participant-level macro-F1 and the declared domain aggregation.
 - Changing ER replay weight changes the replay-gradient contribution. DER's converted mean-MSE term matches the intended sample-mean class-sum term for binary logits.

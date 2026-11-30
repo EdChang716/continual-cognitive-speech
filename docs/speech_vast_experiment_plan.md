@@ -1,11 +1,12 @@
 # Speech experiment plan for Vast.ai, v2
 
-Prepared 2026-11-30; revision 3 (`speech_vast_v2_20261130_r3`) adopts one GPU and a 200GB local working cache with verified Drive archives. Revision 2 removed joint LR calibration; its research recipes, seeds and experiment counts remain unchanged. **This is the new planning contract, not an already implemented queue.** It supersedes the RunPod staged-v1 handoff for the next campaign. The existing engine is useful implementation infrastructure, but its source cache, selectors, Smart method and backup hooks must be updated before launching this plan. See [Claude implementation/execution handoff](claude_vast_speech.md), [parameter evidence](speech_parameter_provenance.md) and [backup protocol](vast_backup_protocol.md).
+Prepared 2026-11-30; revision 4 (`speech_vast_v2_20261130_r4`) selects speech_v4 and recalculates counts/capacities after removing short terminal tails. Operational revision 3's one GPU and 200GB local working cache with verified Drive archives remain unchanged. Revision 2 removed joint LR calibration; the research recipes, seeds and trajectory counts remain unchanged. **This is the new planning contract, not an already implemented queue.** It supersedes the RunPod staged-v1 handoff for the next campaign. The existing engine is useful implementation infrastructure, but its source cache, selectors, Smart method and backup hooks must be updated before launching this plan. See [Claude implementation/execution handoff](claude_vast_speech.md), [parameter evidence](speech_parameter_provenance.md) and [backup protocol](vast_backup_protocol.md).
 
 ## Fixed decisions
 
 - Speech only: TAUKADIAL NC/MCI, English ↔ Mandarin, audio plus matched transcript. English reference cohort is **Delaware**, Mandarin reference cohort is **Chou**. ADReSSo is not an input cohort here.
-- Use the frozen speech_v3 release: 30-second maximum, 27-second stride; train 321 English + 371 Mandarin windows, validation 80 + 116, total test 303. Participant splits and quarantine decisions remain fixed.
+- Use speech_v4, verified against `configs/data/release_v4.json`: 30-second maximum, 27-second stride; drop a terminal window strictly under 15 seconds only after an earlier window from that recording. Preserve whole recordings under 15 seconds. Train 266 English + 309 Mandarin windows, validation 71 + 99, test 142 + 121 (263 total). Participant splits and quarantine decisions remain fixed; 102/26/39 participants remain in train/validation/test.
+- V4 reuses v3 source audio and ASR without a rerun. The empty-text 6.132-second validation tail is removed. Historical v3 WER/CER scores do not measure v4's changed retained-window union. Preserve v3 inputs/results; every new runner config explicitly selects `processed/speech_v4` and the new hashes/counts. See [the v4 data contract](speech_preprocessing_v4.md).
 - The user explicitly chose **full Whisper fine-tuning for A**, with LoRA comparisons in B. Historical CL `All` meant LoRA + added modules, so its learning rates are references, not validated full-FT optima.
 - One architecture: pinned public Whisper-medium, MCIVoice CAF, final 6 encoder/decoder mixture layers, hidden 128, dropout .1, two output classes, the existing legacy-EOS prompt and corrected masks. This uses the verified CAF_joint_top2 structural lineage. Chou's original mixture-10 recipe is deliberately harmonized to mixture 6. Do not import any old clinical weights.
 - **Seeds 31, 42, 200**, the prior CL project's predesignated three-seed confirmation panel. Reuse the panel for provenance, not because of its scores. Do not replace a low-scoring seed. This intentionally changes staged-v1's 42/43/44; do not mix their result sets. These seeds have historical exposure and are not claimed to be previously unseen.
@@ -16,7 +17,7 @@ Prepared 2026-11-30; revision 3 (`speech_vast_v2_20261130_r3`) adopts one GPU an
 
 ```mermaid
 flowchart TD
-    I[Authenticate; restore and verify speech_v3; implement v2; pilot costs] --> S[Six source fits: English and Mandarin × three seeds]
+    I[Authenticate; restore and verify speech_v4; implement v2; pilot costs] --> S[Six source fits: English and Mandarin × three seeds]
     S --> V[Freeze source weights and four memory states; verify Drive backup]
     I --> J[Three joint fits from public initialization]
     V --> A[A: five methods × both orders × three seeds]
@@ -52,8 +53,8 @@ The source cache identity includes source language/split, seed, model/pretrained
 
 | Source language | 5% | 10% | 15% | 20% |
 |---|---:|---:|---:|---:|
-| English, 321 TRAIN windows | 17 | 33 | 49 | 65 |
-| Mandarin, 371 TRAIN windows | 19 | 38 | 56 | 75 |
+| English, 266 TRAIN windows | 14 | 27 | 40 | 54 |
+| Mandarin, 309 TRAIN windows | 16 | 31 | 47 | 62 |
 
 Capacity is `ceil(fraction × source TRAIN windows)`, fixed during target adaptation. It is **not** the minibatch replay percentage. Bilingual ordering changes the denominator; report actual sizes and participant coverage.
 
@@ -95,9 +96,9 @@ Train **one sparse-replay global trajectory** per seed/order/scope/budget. Durin
 
 This is sparse replay plus local adaptation, unlike the old hybrid P4 on ER/DER++ parents. Common direct-validation epoch selection is a declared adaptation that isolates the inference mechanism and avoids local updates at every epoch. Report that choice; do not claim each view was independently optimized over all epochs. The direct control is not ordinary dense ER.
 
-Use a frozen public-backbone retrieval encoder, K=8, 30 local Adam steps, LR=.001, anchor strength=.001, microbatch 2, float32 local updates. Eight neighbors keep retrieval meaningful even at the smallest 17/19-entry capacity. Preserve the prediction unit: adapt separately for each window, restore parameters/optimizer state between queries, then use the existing recording/participant aggregation. No query labels are supplied. For B, apply the selected trainable scope to both global and local updates; call this a scope-of-adaptation ablation, not an isolation of global updates only.
+Use a frozen public-backbone retrieval encoder, K=8, 30 local Adam steps, LR=.001, anchor strength=.001, microbatch 2, float32 local updates. Eight neighbors remain fewer than the smallest 14/16-entry capacity. Preserve the prediction unit: adapt separately for each window, restore parameters/optimizer state between queries, then use the existing recording/participant aggregation. No query labels are supplied. For B, apply the selected trainable scope to both global and local updates; call this a scope-of-adaptation ablation, not an isolation of global updates only.
 
-Sparse global replay: every 100 **unique new target windows**, draw up to 8 uniformly from the current buffer and perform one separate mean-CE update; no repeated admission or trigger on later revisits. This yields three triggers per direction and fixes replay batch 8 across capacity comparisons. Log the actual count. The paper's 10,000-new-example interval would trigger zero times here; this is a disclosed small-data schedule, not the original hyperparameters. Local nearest/random evaluation cost must be piloted separately.
+Sparse global replay: every 100 **unique new target windows**, draw up to 8 uniformly from the current buffer and perform one separate mean-CE update; no repeated admission or trigger on later revisits. With v4, English→Mandarin has 309 target windows and three triggers; Mandarin→English has 266 target windows and two triggers. Replay batch 8 stays fixed across capacity comparisons. Log the actual count. The paper's 10,000-new-example interval would trigger zero times here; this is a disclosed small-data schedule, not the original hyperparameters. Local nearest/random evaluation cost must be piloted separately.
 
 Evaluate source and final checkpoints with direct and, for MbPA++, local inference so local-source retention is compared with the corresponding local-source baseline. A uses the source's 10% memory and full update scope for its initial local view. B/D/C must recompute that local source view with the branch's own capacity, trainable scope and identical local settings; a 10%-full local baseline cannot stand in for another capacity/scope. Its direct source result remains the common single-language baseline.
 
@@ -130,7 +131,7 @@ At each direction's selected scope, test its other three replay methods, three s
 
 ## Locked starting recipes and provenance limits
 
-These are **new controlled recipes using historical priors**, not an exact reproduction of the paper-final runs. Full-FT choice, common mixture 6, binary task, current v3 splits, common CE and participant-level validation make that distinction material. Source-paper-specific focal/class-weight choices remain in the evidence table, not silently mixed across methods.
+These are **new controlled recipes using historical priors**, not an exact reproduction of the paper-final runs. Full-FT choice, common mixture 6, binary task, v4 windows on the original participant splits, common CE and participant-level validation make that distinction material. Source-paper-specific focal/class-weight choices remain in the evidence table, not silently mixed across methods.
 
 | Setting | English source / target | Mandarin source / target | Joint |
 |---|---:|---:|---:|

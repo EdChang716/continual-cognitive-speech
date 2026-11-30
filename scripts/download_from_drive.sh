@@ -3,13 +3,16 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 drive_remote="${1:-gdrive}"
-release_number="${2:-3}"
-selection="${3:-training}"
+release_number="${2:-4}"
+selection="${3:-}"
+if [[ -z "$selection" ]]; then
+  if [[ "$release_number" == 4 ]]; then selection=speech_v4; else selection=training; fi
+fi
 case "$drive_remote" in
   *[!a-zA-Z0-9_-]*|'') echo 'Use a configured rclone remote name without a colon.' >&2; exit 2 ;;
 esac
-case "$release_number" in 1|2|3) ;; *) echo 'Release must be 1, 2, or 3.' >&2; exit 2 ;; esac
-case "$selection" in training|all|text|taukadial|speech_v2|speech_v3) ;; *) echo 'Select training, all, text, taukadial, speech_v2, or speech_v3.' >&2; exit 2 ;; esac
+case "$release_number" in 1|2|3|4) ;; *) echo 'Release must be 1, 2, 3, or 4.' >&2; exit 2 ;; esac
+case "$selection" in training|all|text|taukadial|speech_v2|speech_v3|speech_v4) ;; *) echo 'Select training, all, text, taukadial, speech_v2, speech_v3, or speech_v4.' >&2; exit 2 ;; esac
 if ! command -v rclone >/dev/null 2>&1; then
   echo 'Install rclone and configure an authorized remote; see docs/data_access.md.' >&2
   exit 1
@@ -28,7 +31,7 @@ release = json.loads(Path(manifest).read_text())
 bundles = release['bundles']
 if selection == 'training':
     speech = [b['dataset'] for b in bundles if b['dataset'].startswith('speech_v')]
-    wanted = {'text', max(speech)} if speech else {'text', 'taukadial'}
+    wanted = {'text', max(speech, key=lambda name: int(name.removeprefix('speech_v')))} if speech else {'text', 'taukadial'}
 elif selection == 'all':
     wanted = {b['dataset'] for b in bundles}
 else:

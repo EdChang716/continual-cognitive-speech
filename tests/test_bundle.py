@@ -71,6 +71,78 @@ def test_ignore_download_quarantine_and_reject_temporary_symlink(tmp_path):
     assert outside.read_text() == "keep"
 
 
+def fixture_speech_data(root, version):
+    dataset = f"speech_v{version}"
+    source_version = "speech_v3" if version == 4 else dataset
+    paths = [f"sources/{source_version}/records/recording.json",
+             f"sources/{source_version}/audio/recording.wav",
+             f"processed/{dataset}/segments/window.wav",
+             f"reports/{dataset}/audit.json", "locked/taukadial/test_labels.csv"]
+    paths += [f"processed/{name}/{split}.csv" for name in (dataset, "taukadial")
+              for split in ("train", "validation", "test")]
+    if version == 4:
+        paths += ["sources/speech_v4/provenance.json", "reports/speech_v4/dropped_windows.jsonl"]
+    for name in paths:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes((name + "\n").encode())
+
+
+@pytest.mark.parametrize("version", [2, 3])
+def test_existing_speech_bundles_still_restore(tmp_path, version):
+    source = tmp_path / "source"
+    fixture_speech_data(source, version)
+    bundle = tmp_path / "speech.zip"
+    result = build(source, bundle, f"speech_v{version}")
+    dest = tmp_path / "restored"
+    restore(bundle, dest, result["sha256"])
+    assert (dest / f"sources/speech_v{version}/records/recording.json").is_file()
+    assert (dest / f"processed/speech_v{version}/segments/window.wav").is_file()
+
+
+def test_v4_bundle_preserves_sources_without_duplicating_v3_windows(tmp_path):
+    source = tmp_path / "source"
+    fixture_speech_data(source, 3)
+    fixture_speech_data(source, 4)
+    v3_bundle = tmp_path / "v3.zip"
+    v3 = build(source, v3_bundle, "speech_v3")
+    v4_bundle = tmp_path / "v4.zip"
+    v4 = build(source, v4_bundle, "speech_v4")
+    repeated = build(source, tmp_path / "v4-repeat.zip", "speech_v4")
+    assert repeated["sha256"] == v4["sha256"]
+    with ZipFile(v4_bundle) as archive:
+        manifest = verify_members(archive)
+        names = set(archive.namelist())
+    assert manifest["dataset"] == "speech_v4"
+    assert {"sources/speech_v3/records/recording.json", "sources/speech_v3/audio/recording.wav",
+            "sources/speech_v4/provenance.json", "processed/speech_v4/segments/window.wav",
+            "reports/speech_v4/dropped_windows.jsonl", "reports/speech_v4/audit.json",
+            "processed/taukadial/test.csv", "locked/taukadial/test_labels.csv"} <= names
+    assert not any(name.startswith(("processed/speech_v3/", "reports/speech_v3/")) for name in names)
+    dest = tmp_path / "restored"
+    restore(v3_bundle, dest, v3["sha256"])
+    original_window = (dest / "processed/speech_v3/segments/window.wav").read_bytes()
+    restore(v4_bundle, dest, v4["sha256"])
+    assert (dest / "processed/speech_v3/segments/window.wav").read_bytes() == original_window
+    assert (dest / "processed/speech_v4/segments/window.wav").read_bytes() == (
+        source / "processed/speech_v4/segments/window.wav").read_bytes()
+    # The new bundle is also self-contained for its own paths on a fresh host.
+    fresh = tmp_path / "fresh"
+    restore(v4_bundle, fresh, v4["sha256"])
+    assert (fresh / "sources/speech_v3/records/recording.json").is_file()
+    assert not (fresh / "processed/speech_v3").exists()
+
+
+@pytest.mark.parametrize("missing", ["sources/speech_v3/records/recording.json",
+                                     "sources/speech_v4/provenance.json"])
+def test_v4_bundle_requires_regeneration_provenance(tmp_path, missing):
+    source = tmp_path / "source"
+    fixture_speech_data(source, 4)
+    (source / missing).unlink()
+    with pytest.raises(FileNotFoundError, match="speech_v4 requires"):
+        build(source, tmp_path / "v4.zip", "speech_v4")
+
+
 def _restore_script(tmp_path, monkeypatch, release, datasets):
     import importlib.util
 
@@ -87,14 +159,38 @@ def _restore_script(tmp_path, monkeypatch, release, datasets):
     return module, calls
 
 
-def test_restore_default_v3_selects_latest_training_bundle(tmp_path, monkeypatch):
+def test_restore_default_v4_selects_only_speech(tmp_path, monkeypatch):
     import sys
 
-    module, calls = _restore_script(tmp_path, monkeypatch, 3, ["text", "taukadial", "speech_v2", "speech_v3"])
+    module, calls = _restore_script(tmp_path, monkeypatch, 4, ["text", "taukadial", "speech_v3", "speech_v4"])
     monkeypatch.setattr(sys, "argv", ["restore_data.py"])
     module.main()
-    assert [bundle for bundle, _, _ in calls] == [tmp_path / "artifacts/data_v3/text.zip",
-                                                tmp_path / "artifacts/data_v3/speech_v3.zip"]
+    assert [bundle for bundle, _, _ in calls] == [tmp_path / "artifacts/data_v4/speech_v4.zip"]
+
+
+def test_restore_explicit_training_v4_selects_latest_speech(tmp_path, monkeypatch):
+    import sys
+
+    module, calls = _restore_script(tmp_path, monkeypatch, 4, ["text", "taukadial", "speech_v3", "speech_v4"])
+    monkeypatch.setattr(sys, "argv", ["restore_data.py", "--dataset", "training"])
+    module.main()
+    assert [bundle.name for bundle, _, _ in calls] == ["text.zip", "speech_v4.zip"]
+
+
+@pytest.mark.parametrize(("version", "datasets", "expected"), [
+    (1, ["text", "taukadial"], ["text.zip", "taukadial.zip"]),
+    (2, ["text", "taukadial", "speech_v2"], ["text.zip", "speech_v2.zip"]),
+    (3, ["text", "taukadial", "speech_v3"], ["text.zip", "speech_v3.zip"]),
+])
+def test_restore_older_release_without_dataset_keeps_training_selection(tmp_path, monkeypatch,
+                                                                      version, datasets, expected):
+    import sys
+
+    module, calls = _restore_script(tmp_path, monkeypatch, version, datasets)
+    monkeypatch.setattr(sys, "argv", ["restore_data.py", "--release", str(version)])
+    module.main()
+    assert [bundle.name for bundle, _, _ in calls] == expected
+    assert all(bundle.parent == tmp_path / f"artifacts/data_v{version}" for bundle, _, _ in calls)
 
 
 def test_restore_explicit_v2_still_resolves_its_own_bundle_directory(tmp_path, monkeypatch):
