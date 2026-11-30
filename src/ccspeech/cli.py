@@ -30,7 +30,13 @@ def _indices(value: str, size: int) -> list[int]:
 
 
 def main(argv=None) -> None:
-    parser = argparse.ArgumentParser(description='Reproducible text/speech continual learning')
+    import sys
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments[:1] == ['v2']:
+        from .v2_cli import main as v2_main
+        return v2_main(arguments[1:])
+    parser = argparse.ArgumentParser(description='Reproducible text/speech continual learning',
+                                     epilog='Speech Vast v2 (r4) runner: python -m ccspeech v2 --help')
     commands = parser.add_subparsers(dest='command', required=True)
     plan = commands.add_parser('plan', help='Expand a suite into explicit configs, without launching jobs')
     plan.add_argument('--suite', required=True, type=Path)
