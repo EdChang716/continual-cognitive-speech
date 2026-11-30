@@ -537,6 +537,12 @@ class Campaign:
         if path.is_file():
             return _json(path)
         started = time.perf_counter()
+        limit = config["runtime"].get("pilot_local_query_limit") if view != "direct" else None
+        if limit is not None:
+            if not self.protocol.get("pilot"):
+                raise ValueError("Local-query subsampling is a pilot-only timing device")
+            records = {domain: sorted(rows, key=lambda row: row["example_id"])[:limit]
+                       for domain, rows in records.items()}
         report = evaluate_domains(model, retrieval if view == "nearest_local" else None, collator, records, memory,
                                   config, method=VIEW_METHOD[view], selection_metric="macro_f1",
                                   include_intervals=include_intervals)
@@ -544,6 +550,8 @@ class Campaign:
         compact = compact_report(report)
         compact["view"] = view
         compact["seconds"] = time.perf_counter() - started
+        if limit is not None:
+            compact["pilot_local_query_limit_per_language"] = limit
         atomic_json(path, compact)
         return compact
 

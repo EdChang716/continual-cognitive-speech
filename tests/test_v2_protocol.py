@@ -173,3 +173,14 @@ def test_preflight_rejects_mismatched_hash_counts_and_labeled_test(tmp_path, con
         writer.writerows(dict(row, label=0) for row in rows)
     with pytest.raises(ValueError, match="labels"):
         preflight(protocol)
+
+
+def test_local_query_subsampling_is_pilot_only(contract):
+    with pytest.raises(ValueError, match="pilot"):
+        resolve_protocol(contract, smoke=True, runtime={"pilot_local_query_limit": 2})
+    with pytest.raises(ValueError):
+        resolve_protocol(contract, pilot=True, runtime={"pilot_local_query_limit": 2})
+    pilot = resolve_protocol(contract, smoke=True, pilot=True, runtime={"pilot_local_query_limit": 2})
+    config = engine_config(pilot, target_job(["en", "zh"], "mbpa_speech", "full", .1, 31, "P"))
+    assert config["runtime"]["pilot_local_query_limit"] == 2
+    assert config["local_adaptation"]["neighbors"] == 8 and config["local_adaptation"]["steps"] == 30

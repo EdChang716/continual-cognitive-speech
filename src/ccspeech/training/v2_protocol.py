@@ -134,6 +134,8 @@ def resolve_protocol(contract: dict, *, data_root: str = "data", runtime: dict |
     if not smoke and any(resolved["runtime"].get(key) is not None
                          for key in ("max_steps_per_stage", "train_limit", "evaluation_limit")):
         raise ValueError("Truncated stages are allowed only in smoke protocols")
+    if resolved["runtime"].get("pilot_local_query_limit") is not None and not pilot:
+        raise ValueError("Local-query subsampling is allowed only in pilot protocols")
     resolved["protocol_hash"] = canonical_hash(resolved_identity(resolved))
     return resolved
 
@@ -253,7 +255,7 @@ def engine_config(protocol: dict, job: dict) -> dict:
     config["runtime"] = {key: runtime[key] for key in ("device", "num_threads") if key in runtime}
     if protocol["smoke"]:
         config["runtime"]["smoke"] = True
-        for key in ("max_steps_per_stage", "train_limit", "evaluation_limit"):
+        for key in ("max_steps_per_stage", "train_limit", "evaluation_limit", "pilot_local_query_limit"):
             if runtime.get(key) is not None:
                 config["runtime"][key] = runtime[key]
     config["evaluation"] = deepcopy(protocol["evaluation"])

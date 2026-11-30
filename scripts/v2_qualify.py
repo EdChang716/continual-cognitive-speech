@@ -124,19 +124,25 @@ def timing(args):
     _patch_saves()
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
-    protocol = _protocol(args, {"max_steps_per_stage": args.steps, "evaluation_limit": args.evaluation_limit})
+    runtime = {"max_steps_per_stage": args.steps, "evaluation_limit": args.evaluation_limit}
+    if args.local_query_limit is not None:
+        runtime["pilot_local_query_limit"] = args.local_query_limit
+    protocol = _protocol(args, runtime)
     session = read_session(args.session)
     operational = {"estimates_seconds": {"source": 3600, "joint": 3600, "target": 3600}, "retention_enabled": True,
                    "control_state": True}
-    campaign = Campaign(protocol, out / "campaign", remote=LinkRemote(out / "link_remote"), operational=operational,
-                        session=session)
+    campaign = Campaign(protocol, out / f"campaign-{protocol['protocol_hash'][:12]}",
+                        remote=LinkRemote(out / f"link_remote-{protocol['protocol_hash'][:12]}"),
+                        operational=operational, session=session)
     order = ["en", "zh"]
     jobs = [source_job("en", 31)]
     jobs += [target_job(order, m, "full", .1, 31, "P:A") for m in args.methods]
     jobs += [target_job(order, "er", s, .1, 31, "P:B") for s in args.scopes]
     if args.joint:
         jobs.append(joint_job(31))
-    records = []
+    # Merge with earlier records so a resumed pilot never loses measurements.
+    path = out / "timing_records.json"
+    records = json.loads(path.read_text()) if path.exists() else []
     monitor = Monitor(out)
     for job in jobs:
         if campaign.is_complete(job):
@@ -150,11 +156,13 @@ def timing(args):
         campaign.worker.wait()
         record = _job_record(campaign, job, started, monitor)
         record["atomic_saves"] = list(SAVES)
+        record["protocol_hash"] = protocol["protocol_hash"]
+        records = [r for r in records if r["job"] != job["key"] or r.get("protocol_hash") != protocol["protocol_hash"]]
         records.append(record)
         (out / "timing_records.json").write_text(json.dumps(records, indent=2, default=str))
         if job["kind"] == "target":
             # Disposable pilot checkpoints: free the timing remote's links.
-            for path in (out / "link_remote" / "snapshots").glob(f"target__{job['key']}__*/payload/**/*.pt"):
+            for path in (Path(campaign.remote.root) / "snapshots").glob(f"target__{job['key']}__*/payload/**/*.pt"):
                 path.unlink()
         campaign.sweep_evictions()
     monitor.stop()
@@ -330,6 +338,8 @@ def main():
     timing_parser.add_argument("--scopes", nargs="*", default=["added_only", "encoder_lora", "decoder_lora",
                                                                "both_lora"])
     timing_parser.add_argument("--joint", action="store_true")
+    timing_parser.add_argument("--local-query-limit", type=int,
+                               help="Pilot-only: local-view queries per language (K/steps/scope unchanged)")
     drive_parser = commands.choices["drive"]
     drive_parser.add_argument("--train-limit", type=int, default=3)
     drive_parser.add_argument("--interrupt-after", type=float, default=20.0)
