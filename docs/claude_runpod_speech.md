@@ -8,6 +8,8 @@ Complete independent English-only and Mandarin-only models, joint training, and 
 
 The plan has 144 configurations, not a requirement to finish 144 within 48 hours. Priority counts are 6, 18, 30, 6, 18, 54, 12. `separate` runs both independent-language models within one job. Both independent models are evaluated on both languages. Source checkpoints are shared across compatible runs at the same memory capacity; changing capacity requires a new source warmup. Amazon/Yelp is outside this run.
 
+P0 must deliver three distinct baseline rows: **joint learning**, **English-only**, and **Mandarin-only**, each with seeds 42/43/44 (9 model fits across 6 jobs). Joint mixes both training splits from the start and reports English and Mandarin scores separately. Each single-language model trains independently, selects on its own-language validation split, and reports its own-language test score; cross-language scores are additional analyses. Never pool validation or test participants into joint training, or present the two single-language models only as one combined score.
+
 Keep a 48 hour overall work window, including setup, pilots and final evaluation/reporting. The queue starts its own deadline on first invocation: **subtract time already spent before choosing its `--hours` value**, and retain that same value on every resume. Reserve at least 4 hours for final evaluation and reporting; increase the reserve if the measured MbPA test cost requires more. The queue is an admission scheduler, not a hard process timeout. Checkpoint and report interruptions honestly.
 
 ## 1. Inspect the pod and install

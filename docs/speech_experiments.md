@@ -6,9 +6,19 @@ This is the current execution plan for the course project. Complete the speech c
 
 Can a classifier trained on one cognitive-speech cohort adapt to the other cohort while retaining its earlier performance? Compare English → Mandarin and Mandarin → English, with independent English-only, Mandarin-only and joint-training references. All full configurations use seeds **42, 43, 44**. Each independent-language model is evaluated on both languages; its checkpoint is selected using only its own-language validation data. Report this matrix as well as the sequential before/after matrix.
 
+The three mandatory baseline models are:
+
+| Baseline | Training data | Primary evaluation |
+|---|---|---|
+| Joint learning | English + Mandarin training splits, mixed from the start | English and Mandarin scores reported separately |
+| English-only | English training split only | English held-out participants |
+| Mandarin-only | Mandarin training split only | Mandarin held-out participants |
+
+Joint learning combines training data only; validation and test participants never enter training. Each single-language model starts independently from the same pretrained initialization, selects its checkpoint on its own-language validation split, and receives its own final test scores. Cross-language evaluation of these models is an additional transfer analysis. All three baselines use the same participant splits, backbone and metrics as the continual-learning comparisons, with three seeds each: **9 baseline model fits**, scheduled as 6 jobs because each `separate` job trains both single-language models. Report all three baselines as distinct rows, even though the two single-language fits share a job.
+
 The backbone is the pinned **Whisper-medium encoder plus a two-class linear head**, predicting normal cognition versus MCI. Transcripts are supplied with the data for inspection, but this experiment's classifier consumes audio only. The initial source stage updates the encoder and head. Module ablations branch from the same compatible trained source checkpoint and change the parameters updated during adaptation.
 
-The frozen v3 data has 692 training windows (English 321, Mandarin 371),196 validation windows and 303 test windows. Splits remain participant-disjoint. All audio comes from TAUKADIAL; participant extraction is automatic and carries quality flags. Default model inputs contain 482 recordings/167 people; 25 unresolved English recordings remain quarantined. Use 30 second maximum windows,27 second stride (10% overlap), and retain short tails at actual length. One validation tail has empty ASR text; no human text is substituted. See [data protocol](speech_preprocessing_v 3.md).
+The frozen v3 data has 692 training windows (English 321, Mandarin 371), 196 validation windows and 303 test windows. Splits remain participant-disjoint. All audio comes from TAUKADIAL; participant extraction is automatic and carries quality flags. Default model inputs contain 482 recordings/167 people; 25 unresolved English recordings remain quarantined. Use 30 second maximum windows, 27 second stride (10% overlap), and retain short tails at actual length. One validation tail has empty ASR text; no human text is substituted. See [data protocol](speech_preprocessing_v3.md).
 
 ## Priority and exact experiment count
 
