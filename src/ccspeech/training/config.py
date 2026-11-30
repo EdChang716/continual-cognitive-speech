@@ -94,6 +94,20 @@ def validate_config(config: dict) -> None:
         raise ValueError("memory.capacity must be a nonnegative integer")
     if config["method"] in {"er", "smart_er", "derpp", "sparse_replay", "mbpa", "mbpa_random"} and memory.get("capacity", 0) < 1:
         raise ValueError("Replay methods require positive memory capacity")
+    if "replay_microbatch_size" in memory:
+        if type(memory["replay_microbatch_size"]) is not int or memory["replay_microbatch_size"] < 1:
+            raise ValueError("memory.replay_microbatch_size must be a positive integer")
+    if config.get("protocol", {}).get("replay_comparison") == "matched_presentations_v1":
+        if config["method"] not in {"joint", "separate", "sequential", "er", "derpp", "smart_er"}:
+            raise ValueError("Matched core replay protocol excludes legacy sparse/local-training methods")
+        budget = memory.get("total_replay_presentations_per_update")
+        if type(budget) is not int or budget != 4:
+            raise ValueError("Matched replay protocol requires four replay presentations per current update")
+        if config["method"] in {"er", "smart_er", "derpp"}:
+            draws = 2 if config["method"] == "derpp" else 1
+            size = memory.get("replay_batch_size")
+            if type(size) is not int or size * draws != budget:
+                raise ValueError("Replay draws do not match the declared presentation budget")
     if "capacity_fraction" in memory:
         fraction = memory["capacity_fraction"]
         if type(fraction) not in {int, float} or not 0 < fraction <= 1:

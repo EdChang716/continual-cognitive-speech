@@ -58,6 +58,9 @@ def _write_json(path: Path, value: dict, *, immutable: bool = False) -> None:
 
 def build_campaign(spec: dict) -> tuple[list[dict], list[dict]]:
     """Return ordered configs and comparison-group metadata; no data/model I/O."""
+    if spec.get("design") == "staged_replay_v1":
+        from .staged import build_staged
+        return build_staged(spec)
     if spec.get("schema_version") != 1 or spec.get("phase") != "speech":
         raise ValueError("Campaign requires schema_version=1 and phase=speech")
     seeds = spec.get("seeds", [42, 43, 44])
@@ -162,9 +165,15 @@ def write_campaign(spec: dict, output: Path) -> dict:
                 "method": config["method"], "seed": config["seed"], "domains": config["domains"],
                 "memory_fraction": config["memory"].get("capacity_fraction"),
                 "memory_capacity": config["memory"]["capacity"]})
+    priorities = ({0: "Independent language and joint references",
+                   1: "Matched-replay core method comparison at 10%",
+                   2: "Validation-selected replay method: update scopes",
+                   3: "Competing methods at the validation-selected scope",
+                   5: "Frozen best observed pair: additional memory capacities"}
+                  if spec.get("design") == "staged_replay_v1" else PRIORITIES)
     manifest = {"schema_version": 1, "campaign_version": 1, "phase": "speech",
                 "count": len(entries), "spec": spec, "dataset_contract": DATASET_CONTRACT,
-                "priorities": PRIORITIES, "comparisons": groups, "runs": entries,
+                "priorities": priorities, "comparisons": groups, "runs": entries,
                 "notice": "Planning only; no training, downloads, paid resources, or test access. "
                           "References are not duplicated for reversed display order. Each comparison has three seeds."}
     # Refuse changed plans before writing any replacement config.
@@ -237,6 +246,7 @@ def run_campaign(plan_path: Path, *, through_priority: int, timings: dict,
                  output_root: Path = Path("runs"), data_root: str | None = None,
                  device: str | None = None, hours: float = 48, reserve_hours: float = 4,
                  min_free_gb: float = 20, state_path: Path | None = None,
+                 session_deadline_unix: float | None = None,
                  runner=None, clock=time.time) -> dict:
     """Admit complete comparison groups by measured cost; resume safely.
 
@@ -251,12 +261,18 @@ def run_campaign(plan_path: Path, *, through_priority: int, timings: dict,
         raise ValueError("Require 0 <= reserve_hours < hours")
     if not math.isfinite(min_free_gb) or min_free_gb < 0:
         raise ValueError("min_free_gb must be finite and nonnegative")
+    if session_deadline_unix is not None and (type(session_deadline_unix) not in {int, float}
+                                             or not math.isfinite(session_deadline_unix)):
+        raise ValueError("Session deadline must be a finite Unix timestamp")
     plan, configs = load_campaign(plan_path)
     validate_timings(timings)
     state_path = state_path or plan_path.parent / "campaign_state.json"
     output_root = output_root.resolve()
+    default_data_root = configs[0]["data"]["root"] if configs else plan["spec"].get("overrides", {}).get("data", {}).get("root", "data")
     contract = {"plan_hash": canonical_hash(plan), "output_root": str(output_root),
-                "data_root": str(Path(data_root or configs[0]["data"]["root"]).resolve())}
+                "data_root": str(Path(data_root or default_data_root).resolve())}
+    if session_deadline_unix is not None:
+        contract["session_deadline_unix"] = session_deadline_unix
     with _queue_lock(state_path.with_suffix(".lock")):
         if state_path.exists():
             state = json.loads(state_path.read_text())
@@ -266,8 +282,11 @@ def run_campaign(plan_path: Path, *, through_priority: int, timings: dict,
                 raise ValueError("Existing campaign deadline is fixed; use the original hour budgets")
         else:
             now = clock()
+            if session_deadline_unix is not None and session_deadline_unix <= now:
+                raise ValueError("Session deadline has already passed; no new stage may start")
+            deadline = min(now + hours * 3600, session_deadline_unix) if session_deadline_unix is not None else now + hours * 3600
             state = {"schema_version": 1, "contract": contract, "hours": hours, "reserve_hours": reserve_hours,
-                     "started_unix": now, "deadline_unix": now + hours * 3600,
+                     "started_unix": now, "deadline_unix": deadline,
                      "records": {}, "status": "ready"}
         state["last_timing_estimates"] = deepcopy(timings)
         state["min_free_gb"] = min_free_gb
@@ -277,7 +296,7 @@ def run_campaign(plan_path: Path, *, through_priority: int, timings: dict,
         # replaced. Production also checks current manifests and WAV hashes
         # once, so a resumed queue cannot hide changed inputs behind its ledger.
         actual_fingerprint = None
-        if runner is None:
+        if runner is None and configs:
             from .engine import data_fingerprint
             inspect_config = deepcopy(configs[0])
             if data_root is not None:
@@ -415,6 +434,8 @@ def main() -> None:
     run.add_argument("--device")
     run.add_argument("--hours", type=float, default=48)
     run.add_argument("--reserve-hours", type=float, default=4)
+    run.add_argument("--session-deadline-unix", type=float,
+                     help="Shared absolute deadline for all stages; generated with staged start-session")
     run.add_argument("--min-free-gb", type=float, default=20,
                      help="Minimum free GiB before starting each job; not a per-job storage guarantee")
     run.add_argument("--state", type=Path)
@@ -434,7 +455,8 @@ def main() -> None:
         state = run_campaign(args.plan, through_priority=args.through_priority,
             timings=json.loads(args.timings.read_text()), output_root=args.output_root,
             data_root=args.data_root, device=args.device, hours=args.hours,
-            reserve_hours=args.reserve_hours, min_free_gb=args.min_free_gb, state_path=args.state)
+            reserve_hours=args.reserve_hours, min_free_gb=args.min_free_gb, state_path=args.state,
+            session_deadline_unix=args.session_deadline_unix)
         print(json.dumps({key: state.get(key) for key in
                          ("status", "stop_reason", "next_comparison", "deadline_unix")}, indent=2))
     elif args.command == "timing-template":

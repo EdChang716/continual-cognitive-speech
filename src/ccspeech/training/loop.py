@@ -98,11 +98,12 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
         if type(max_steps) is not int or max_steps < 1:
             raise ValueError("max_steps_per_stage must be positive")
     replay_size = memory_config.get("replay_batch_size", batch_size)
+    replay_microbatch = memory_config.get("replay_microbatch_size", replay_size)
     smart_pool_size = memory_config.get("smart_candidate_pool", 32)
     sparse_frequency = memory_config.get("sparse_frequency", 10000)
     sparse_size = memory_config.get("sparse_batch_size", 100)
     sparse_microbatch = memory_config.get("sparse_microbatch_size", batch_size)
-    for name, value in (("replay_batch_size", replay_size), ("sparse_frequency", sparse_frequency),
+    for name, value in (("replay_batch_size", replay_size), ("replay_microbatch_size", replay_microbatch), ("sparse_frequency", sparse_frequency),
                         ("sparse_batch_size", sparse_size), ("sparse_microbatch_size", sparse_microbatch)):
         if type(value) is not int or value < 1:
             raise ValueError(f"{name} must be a positive integer")
@@ -325,12 +326,15 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
                     if distill_entries:
                         if any(entry.logits is None for entry in distill_entries):
                             raise ValueError("DER++ memory lacks historical logits")
-                        replay_inputs, _ = batch([entry.record for entry in distill_entries])
-                        stored = torch.stack([entry.logits for entry in distill_entries]).to(device)
-                        with autocast():
-                            predictions = model(replay_inputs)
-                            loss = alpha * F.mse_loss(predictions.float(), stored.float())
-                        objective_value += backward(loss)
+                        for start in range(0, len(distill_entries), replay_microbatch):
+                            portion = distill_entries[start:start + replay_microbatch]
+                            replay_inputs, _ = batch([entry.record for entry in portion])
+                            stored = torch.stack([entry.logits for entry in portion]).to(device)
+                            with autocast():
+                                predictions = model(replay_inputs)
+                                loss = alpha * F.mse_loss(predictions.float(), stored.float())
+                                loss = loss * (len(portion) / len(distill_entries))
+                            objective_value += backward(loss)
                         stats["distill_presentations"] += len(distill_entries)
                         stats["replay_presentations"] += len(distill_entries)
                 else:
@@ -346,12 +350,17 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
                     else:
                         label_entries = memory.sample(replay_size) if method == "er" else []
                 if label_entries:
-                    replay_inputs, replay_labels = batch([entry.record for entry in label_entries])
-                    with autocast():
-                        loss = F.cross_entropy(model(replay_inputs), replay_labels)
-                        if method == "derpp":
-                            loss = beta * loss
-                    objective_value += backward(loss)
+                    # Preserve one replay mean and one optimizer update while
+                    # bounding activation memory independently of replay size.
+                    for start in range(0, len(label_entries), replay_microbatch):
+                        portion = label_entries[start:start + replay_microbatch]
+                        replay_inputs, replay_labels = batch([entry.record for entry in portion])
+                        with autocast():
+                            loss = F.cross_entropy(model(replay_inputs), replay_labels)
+                            if method == "derpp":
+                                loss = beta * loss
+                            loss = loss * (len(portion) / len(label_entries))
+                        objective_value += backward(loss)
                     stats["label_replay_presentations"] += len(label_entries)
                     stats["replay_presentations"] += len(label_entries)
                 keys = None

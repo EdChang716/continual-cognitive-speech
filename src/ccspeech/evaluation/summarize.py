@@ -59,6 +59,12 @@ def summarize(root: Path, output: Path, split: str = 'validation') -> dict:
                **report_model_metadata(config),
                'method': config['method'], 'order': '->'.join(config['domains']), 'seed': config['seed'],
                'updates': config['updates']['policy'], 'placement': config['updates'].get('placement', 'all'),
+               'replay_protocol': config.get('protocol', {}).get('replay_comparison', 'legacy_method_native'),
+               'replay_draw_size': config['memory'].get('replay_batch_size'),
+               'replay_microbatch_size': config['memory'].get('replay_microbatch_size', config['memory'].get('replay_batch_size')),
+               'configured_replay_presentations_per_update': (
+                   config['memory'].get('replay_batch_size', 0) * (2 if config['method'] == 'derpp' else 1)
+                   if config['method'] in {'er', 'derpp', 'smart_er'} else 0),
                'memory_capacity': result.get('memory', {}).get('capacity', 0 if config['method'] in {'joint', 'separate'} else config['memory']['capacity']),
                'memory_capacity_fraction': config['memory'].get('capacity_fraction'),
                'memory_source_training_windows': config['memory'].get('capacity_resolved_source_count'),
@@ -83,6 +89,8 @@ def summarize(root: Path, output: Path, split: str = 'validation') -> dict:
     _write(output, rows)
     aggregated = []
     metadata_keys = {'phase', 'method', 'order', 'architecture', 'adapter_scope', 'updates', 'placement', 'memory_capacity',
+                     'replay_protocol', 'replay_draw_size', 'replay_microbatch_size',
+                     'configured_replay_presentations_per_update',
                      'memory_capacity_fraction', 'memory_source_training_windows',
                      'smoke', 'head_interval', 'encoder_interval'}
     for group, values in groups.items():
