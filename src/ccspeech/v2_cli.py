@@ -88,6 +88,8 @@ def build_parser() -> argparse.ArgumentParser:
     resolve.add_argument("--data-root", default="data")
     resolve.add_argument("--checkpoint-every", type=int, default=100000,
                          help="Local mid-epoch resume-save interval in optimizer updates (epoch ends always save)")
+    resolve.add_argument("--amendment", type=Path,
+                         help="Versioned scope amendment (e.g. configs/protocols/speech_vast_v2_r4_amendment1.json)")
     resolve.add_argument("--pilot", action="store_true",
                          help="Timing pilot: truncated, flagged smoke+pilot, separate campaign ID, never selectable")
     resolve.add_argument("--max-steps-per-stage", type=int, help="Pilot only: current updates per stage")
@@ -148,7 +150,8 @@ def main(argv=None) -> None:
                     raise SystemExit(f"--{key.replace('_', '-')} requires --pilot")
                 runtime[key] = getattr(args, key)
         resolved = protocol_module.resolve_protocol(contract, data_root=args.data_root, runtime=runtime,
-                                                    smoke=args.pilot, pilot=args.pilot)
+                                                    smoke=args.pilot, pilot=args.pilot,
+                                                    amendment=_load(args.amendment) if args.amendment else None)
         _write(args.output, resolved)
         print(json.dumps({"protocol": str(args.output), "protocol_hash": resolved["protocol_hash"]}, indent=2))
     elif args.command == "plan-core":

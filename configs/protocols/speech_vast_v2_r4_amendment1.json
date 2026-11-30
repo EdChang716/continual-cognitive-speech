@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "document_type": "protocol_scope_amendment",
+  "amendment_id": "r4_amendment1_mbpa_deferred_20261130",
+  "applies_to_protocol": "speech_vast_v2_20261130_r4",
+  "recorded_at": "2026-11-30T22:48:11Z",
+  "source": "explicit user decision after measured MbPA local-inference cost (~62 s per query at K8/30 steps/full scope; full A MbPA group ~180 h)",
+  "decision": "Defer full MbPA; first finish single-language, Joint, Sequential, ER, DER++, Smart Replay and related ablations",
+  "deferred_methods": ["mbpa_speech"],
+  "deferral_status": "deferred_not_completed_not_failed",
+  "unchanged": ["data", "model", "source/target/joint hyperparameters", "seeds 31/42/200", "both orders", "memory capacities", "method coefficients", "B scopes", "D capacities 5/20/15% with 10% reused", "no LR calibration"]
+}

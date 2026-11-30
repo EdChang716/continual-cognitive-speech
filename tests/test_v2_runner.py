@@ -566,3 +566,31 @@ def test_admit_group_itself_refuses_persisted_unresolved_backup(world, tmp_path)
     restarted = campaign(world["protocol"], copy["root"], copy["remote"])
     with pytest.raises(AdmissionError, match="unresolved"):
         restarted.admit_group("X", [target_job(["en", "zh"], "er", "added_only", .2, 31, "X")])
+
+
+def test_amended_campaign_selects_among_er_derpp_smart_per_order(world, tmp_path):
+    from v2_fixtures import smoke_contract, TINY_MODEL
+    from ccspeech.training.config import canonical_hash
+    from ccspeech.training.v2_protocol import resolve_protocol, resolved_identity
+    amendment = json.loads((Path(__file__).resolve().parents[1]
+                            / "configs/protocols/speech_vast_v2_r4_amendment1.json").read_text())
+    hashes = {split: world["protocol"]["data"]["manifest_sha256"][split] for split in ("train", "validation")}
+    protocol = resolve_protocol(smoke_contract(hashes), data_root=str(world["data"]), smoke=True, amendment=amendment,
+                                runtime={"device": "cpu", "num_threads": 1})
+    protocol["model"] = json.loads(json.dumps(TINY_MODEL))
+    protocol["max_length"] = 64
+    protocol["evaluation"]["bootstrap_samples"] = 20
+    protocol["protocol_hash"] = canonical_hash(resolved_identity(protocol))
+    run = campaign(protocol, tmp_path / "amended", tmp_path / "amended_remote", session=session())
+    plan = core_plan(protocol)
+    report = run.run_plan(plan)
+    assert len(report["ran"]) == 33 and "A:mbpa_speech" not in report["completed_groups"]
+    for order in ORDERS:
+        selection = v2_select.select_method(run, order)
+        assert [c["method"] for c in selection["candidates"]] == ["er", "derpp", "smart_replay_adaptive"]
+        assert all(len(c["cells"]) == 6 for c in selection["candidates"])
+        assert selection["amendment"] == "r4_amendment1_mbpa_deferred_20261130"
+    plan_b = v2_select.plan_b(run)
+    assert len(plan_b["jobs"]) == 24 and all(j["method"] != "mbpa_speech" for j in plan_b["jobs"])
+    # Same source identity as the unamended campaign: weights are reusable evidence.
+    assert run.ledger.job("S-en-s31")["identity"] == _open(world).ledger.job("S-en-s31")["identity"]

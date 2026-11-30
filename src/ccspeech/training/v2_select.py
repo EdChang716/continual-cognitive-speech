@@ -14,7 +14,7 @@ from pathlib import Path
 from ccspeech.backup import build_snapshot, sha256_file
 from .config import canonical_hash, semantic_config
 from .state import atomic_json
-from .v2_protocol import (REPLAY_METHODS, SCOPES, engine_config, make_plan, order_label, target_job)
+from .v2_protocol import (SCOPES, engine_config, make_plan, order_label, replay_candidates, target_job)
 from .v2_runner import Campaign, DependencyError, _json
 
 
@@ -97,11 +97,13 @@ CRITERION = {"split": "validation", "metric": "participant_macro_f1", "cells": "
 def select_method(campaign: Campaign, order) -> dict:
     _guard_open(campaign)
     fraction = campaign.protocol["memory"]["core_fraction"]
-    candidates = [candidate(campaign, order, method, "full", fraction) for method in REPLAY_METHODS]
-    winner = min(candidates, key=lambda c: (-c["score"], REPLAY_METHODS.index(c["method"])))
+    methods = replay_candidates(campaign.protocol)
+    candidates = [candidate(campaign, order, method, "full", fraction) for method in methods]
+    winner = min(candidates, key=lambda c: (-c["score"], methods.index(c["method"])))
     content = {"schema_version": 1, "kind": "method_selection", "order": list(order),
                "protocol_hash": campaign.protocol["protocol_hash"], "criterion": CRITERION,
-               "tie_order": REPLAY_METHODS, "candidates": candidates,
+               "tie_order": methods, "candidates": candidates,
+               "amendment": (campaign.protocol.get("amendment") or {}).get("amendment_id"),
                "winner": {"method": winner["method"], "score": winner["score"]}}
     path = campaign.root / "selections" / f"method_{order_label(order)}.json"
     result = _write_immutable(path, content)
@@ -186,7 +188,7 @@ def plan_c(campaign: Campaign, d_plan: dict) -> dict:
             raise DependencyError("C is admitted only after every D group is verified")
     pairs = {order_label(o): pair_selection(campaign, o) for o in protocol["orders"]}
     jobs, reused = [], []
-    for method in REPLAY_METHODS:
+    for method in replay_candidates(protocol):
         for seed in protocol["seeds"]:
             for order in protocol["orders"]:
                 scope = pairs[order_label(order)]["winner"]["scope"]

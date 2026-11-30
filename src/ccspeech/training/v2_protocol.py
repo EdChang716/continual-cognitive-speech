@@ -53,8 +53,35 @@ def order_label(order) -> str:
     return f"{order[0]}2{order[1]}"
 
 
+AMENDABLE_DEFERRALS = {"mbpa_speech"}
+
+
+def validate_amendment(amendment: dict, protocol_id: str) -> dict:
+    """A versioned scope amendment may only DEFER whole methods (currently MbPA)."""
+    required = {"schema_version", "document_type", "amendment_id", "applies_to_protocol", "recorded_at",
+                "source", "decision", "deferred_methods", "deferral_status", "unchanged"}
+    if set(amendment) != required or amendment["document_type"] != "protocol_scope_amendment":
+        raise ValueError("Scope amendment has missing or unsupported fields")
+    if amendment["applies_to_protocol"] != protocol_id:
+        raise ValueError("Scope amendment applies to a different protocol")
+    deferred = amendment["deferred_methods"]
+    if not deferred or not set(deferred) <= AMENDABLE_DEFERRALS or len(set(deferred)) != len(deferred):
+        raise ValueError("Only whole-method deferral of mbpa_speech is a supported amendment")
+    return amendment
+
+
+def active_methods(protocol: dict) -> list[str]:
+    deferred = set((protocol.get("amendment") or {}).get("deferred_methods", []))
+    return [method for method in METHODS if method not in deferred]
+
+
+def replay_candidates(protocol: dict) -> list[str]:
+    deferred = set((protocol.get("amendment") or {}).get("deferred_methods", []))
+    return [method for method in REPLAY_METHODS if method not in deferred]
+
+
 def resolve_protocol(contract: dict, *, data_root: str = "data", runtime: dict | None = None,
-                     smoke: bool = False, pilot: bool = False) -> dict:
+                     smoke: bool = False, pilot: bool = False, amendment: dict | None = None) -> dict:
     """Validate the planning contract and return the resolved protocol."""
     contract = deepcopy(contract)
     if pilot and not smoke:
@@ -136,6 +163,8 @@ def resolve_protocol(contract: dict, *, data_root: str = "data", runtime: dict |
         raise ValueError("Truncated stages are allowed only in smoke protocols")
     if resolved["runtime"].get("pilot_local_query_limit") is not None and not pilot:
         raise ValueError("Local-query subsampling is allowed only in pilot protocols")
+    if amendment is not None:
+        resolved["amendment"] = deepcopy(validate_amendment(amendment, contract["protocol_id"]))
     resolved["protocol_hash"] = canonical_hash(resolved_identity(resolved))
     return resolved
 
@@ -190,7 +219,7 @@ def core_plan(protocol: dict) -> dict:
     """S6, J3 and A30 in the required execution priority."""
     jobs = [source_job(language, seed) for seed in protocol["seeds"] for language in ("en", "zh")]
     jobs += [joint_job(seed) for seed in protocol["seeds"]]
-    for method in METHODS:
+    for method in active_methods(protocol):
         jobs += _interleaved(protocol, method, "full", protocol["memory"]["core_fraction"], f"A:{method}")
     return make_plan(protocol, "core", jobs)
 
@@ -224,6 +253,8 @@ def validate_plan(protocol: dict, plan: dict) -> None:
             raise ValueError(f"Plan job contains unsupported or edited fields: {job.get('key')}")
         if job["seed"] not in protocol["seeds"]:
             raise ValueError("Plan job seed is not in the protocol panel")
+        if job["kind"] == "target" and job["method"] not in active_methods(protocol):
+            raise ValueError(f"Plan job uses a method deferred by the protocol amendment: {job['key']}")
 
 
 # ------------------------------------------------------------- engine config

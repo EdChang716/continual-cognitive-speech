@@ -184,3 +184,31 @@ def test_local_query_subsampling_is_pilot_only(contract):
     config = engine_config(pilot, target_job(["en", "zh"], "mbpa_speech", "full", .1, 31, "P"))
     assert config["runtime"]["pilot_local_query_limit"] == 2
     assert config["local_adaptation"]["neighbors"] == 8 and config["local_adaptation"]["steps"] == 30
+
+
+AMENDMENT = Path(__file__).resolve().parents[1] / "configs/protocols/speech_vast_v2_r4_amendment1.json"
+
+
+def test_mbpa_deferral_amendment_is_versioned_and_keeps_source_identities(contract):
+    amendment = json.loads(AMENDMENT.read_text())
+    base = resolve_protocol(contract)
+    amended = resolve_protocol(contract, amendment=amendment)
+    assert amended["protocol_hash"] != base["protocol_hash"]
+    assert amended["amendment"]["amendment_id"] == "r4_amendment1_mbpa_deferred_20261130"
+    plan = core_plan(amended)
+    assert len(plan["jobs"]) == 6 + 3 + 24
+    assert [g["name"] for g in plan["groups"]] == ["S", "J", "A:sequential", "A:er", "A:derpp",
+                                                  "A:smart_replay_adaptive"]
+    assert all(len(g["jobs"]) == 6 for g in plan["groups"][2:])  # both orders x 3 seeds
+    for job in (source_job("en", 31), source_job("zh", 200), joint_job(42),
+                target_job(["en", "zh"], "er", "full", .1, 31, "A")):
+        assert _identity(base, job) == _identity(amended, job)  # No needless retraining.
+    smuggled = make_plan(amended, "core", [target_job(["en", "zh"], "mbpa_speech", "full", .1, 31, "A")])
+    with pytest.raises(ValueError, match="deferred"):
+        validate_plan(amended, smuggled)
+    for change in (lambda a: a.update(deferred_methods=["er"]), lambda a: a.update(applies_to_protocol="x"),
+                   lambda a: a.update(seeds=[42]), lambda a: a.update(deferred_methods=[])):
+        edited = deepcopy(amendment)
+        change(edited)
+        with pytest.raises(ValueError):
+            resolve_protocol(contract, amendment=edited)
