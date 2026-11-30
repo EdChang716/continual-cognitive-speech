@@ -91,6 +91,41 @@ def test_fraction_sweep_has_explicit_source_denominator_and_constant_replay_batc
         assert fractions == {.05, .1, .15, .2}
 
 
+def test_mcivoice_campaign_uses_common_multimodal_model_and_explicit_adapter_sites(tmp_path):
+    mcivoice_spec = json.loads((Path(__file__).parents[1] /
+                               "configs/campaigns/speech_mcivoice_priority.json").read_text())
+    configs, groups = build_campaign(mcivoice_spec)
+    assert len(configs) == 162
+    assert len(groups) == 28
+    assert Counter(g["priority"] for g in groups)[2] == 8
+    assert all(c["model"] == configs[0]["model"] for c in configs)
+    assert all(c["model"]["architecture"] == "mcivoice_caf" for c in configs)
+    for group in groups:
+        rows = [configs[i] for i in group["indices"]]
+        assert {c["seed"] for c in rows} == {42, 43, 44}
+        assert len(rows) == (3 if group["priority"] == 0 else 6)
+    module_configs = [configs[g["indices"][0]] for g in groups
+                      if g["priority"] == 2 and not g["comparison"].startswith("placement_")]
+    assert {(c["updates"]["policy"], c["updates"].get("scope")) for c in module_configs} == {
+        ("classifier_only", None), ("encoder_lora_only", "encoder"),
+        ("lora_classifier", "encoder"), ("lora_classifier", "decoder"),
+        ("lora_classifier", "both"), ("lora_classifier", "decoder_cross_attention"),
+    }
+    write_campaign(mcivoice_spec, tmp_path)
+    assert load_campaign(tmp_path / "plan.json")[1] == configs
+
+
+@pytest.mark.parametrize("change", [
+    {"model": {"architecture": "unknown"}},
+    {"updates": {"scope": "decoder"}},
+    {"model": {"architecture": "mcivoice_caf", "enc_use_layers": 0}},
+    {"model": {"architecture": "mcivoice_caf", "prompt_prefix_style": "native"}},
+])
+def test_campaign_rejects_invalid_architecture_and_scope(change):
+    with pytest.raises(ValueError):
+        build_campaign({**spec(), "overrides": change})
+
+
 @pytest.mark.parametrize("change", [
     {"phase": "text"}, {"seeds": [42]}, {"seeds": [42, 42, 44]},
     {"overrides": {"runtime": {"smoke": True}}},

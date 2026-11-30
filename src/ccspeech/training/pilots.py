@@ -138,6 +138,7 @@ def _check_result(result: dict, metadata: dict, expected: dict):
     model = metadata.get("model", {})
     if (model.get("name") != expected["model"]["name"] or model.get("modality") != "audio"
             or model.get("num_classes") != 2 or model.get("pretrained") is not True
+            or model.get("architecture", "encoder_classifier") != expected["model"].get("architecture", "encoder_classifier")
             or model.get("requested_revision") != expected["model"].get("revision")):
         raise ValueError("Pilot model metadata differs from the pinned pretrained speech model")
     if model.get("resolved_revision") not in (None, expected["model"].get("revision")):

@@ -41,6 +41,21 @@ def validate_config(config: dict) -> None:
         raise ValueError("phase must agree with model.modality")
     if config.get("data", {}).get("modality") != modality:
         raise ValueError("data.modality must agree with model.modality")
+    model = config["model"]
+    architecture = model.get("architecture", "encoder_classifier")
+    if architecture not in {"encoder_classifier", "mcivoice_caf"}:
+        raise ValueError("Unknown model architecture")
+    if architecture == "mcivoice_caf":
+        if phase != "speech":
+            raise ValueError("MCIVoice CAF requires the speech phase")
+        if model.get("prompt_prefix_style", "legacy_eos") != "legacy_eos":
+            raise ValueError("MCIVoice CAF currently supports the declared legacy_eos prefix only")
+        if not isinstance(model.get("prompt_text", "CI classification "), str):
+            raise ValueError("MCIVoice prompt_text must be a string")
+        for key, default in (("enc_use_layers", 10), ("dec_use_layers", 10),
+                             ("fusion_num_heads", 4), ("hidden_size", 128)):
+            if type(model.get(key, default)) is not int or model.get(key, default) < 1:
+                raise ValueError(f"model.{key} must be a positive integer")
     domains = config.get("domains", [])
     expected = {"amazon", "yelp"} if phase == "text" else {"en", "zh"}
     if len(domains) != 2 or set(domains) != expected:
@@ -50,6 +65,14 @@ def validate_config(config: dict) -> None:
     policy = config.get("updates", {}).get("policy")
     if policy not in {"full", "classifier_only", "encoder_lora_only", "lora_classifier"}:
         raise ValueError("Unknown parameter-update policy")
+    scope = config.get("updates", {}).get("scope")
+    if scope is not None:
+        if scope not in {"encoder", "decoder", "both", "decoder_cross_attention"}:
+            raise ValueError("Unknown adapter scope")
+        if scope != "encoder" and architecture != "mcivoice_caf":
+            raise ValueError("Decoder adapter scopes require MCIVoice CAF")
+        if policy == "encoder_lora_only" and scope != "encoder":
+            raise ValueError("encoder_lora_only requires encoder scope")
     if config["method"] in {"joint", "separate"} and policy != "full":
         raise ValueError("Joint/separate references use full updating from the pretrained model")
     if isinstance(config.get("seed"), bool) or not isinstance(config.get("seed"), int):

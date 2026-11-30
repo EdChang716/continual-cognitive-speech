@@ -1,0 +1,208 @@
+"""Real tiny Whisper encoder/decoder checks for the MCIVoice CAF port."""
+from copy import deepcopy
+
+import pytest
+import torch
+
+from ccspeech.models import LoRALinear, build_model, configure_updates, parameter_groups
+
+
+def mcivoice_config(**extra):
+    return {'modality': 'audio', 'architecture': 'mcivoice_caf', 'name': 'tiny-mcivoice',
+            'pretrained': False, 'enc_use_layers': 2, 'dec_use_layers': 2,
+            'hidden_size': 12, 'fusion_num_heads': 2, 'dropout': 0.0,
+            'random_config': {'num_mel_bins': 8, 'd_model': 16, 'encoder_layers': 3,
+                              'encoder_attention_heads': 2, 'encoder_ffn_dim': 24,
+                              'decoder_layers': 3, 'decoder_attention_heads': 2,
+                              'decoder_ffn_dim': 24, 'max_source_positions': 16,
+                              'max_target_positions': 24, 'vocab_size': 24,
+                              'pad_token_id': 0, 'bos_token_id': 1, 'eos_token_id': 2,
+                              'decoder_start_token_id': 1, 'dropout': 0.0,
+                              'attention_dropout': 0.0, 'activation_dropout': 0.0}, **extra}
+
+
+def inputs():
+    generator = torch.Generator().manual_seed(22)
+    return {'input_features': torch.randn(2, 8, 32, generator=generator),
+            'attention_mask': torch.tensor([[1] * 20 + [0] * 12, [1] * 32]),
+            'decoder_input_ids': torch.tensor([[1, 5, 2, 0, 0], [1, 6, 8, 9, 2]]),
+            'decoder_attention_mask': torch.tensor([[1, 1, 1, 0, 0], [1, 1, 1, 1, 1]])}
+
+
+def test_audio_and_transcript_both_change_predictions_and_retrieval_features():
+    torch.manual_seed(9)
+    model = build_model(mcivoice_config(), 2).eval()
+    batch = inputs()
+    audio_changed = {**batch, 'input_features': -batch['input_features']}
+    text_changed = {**batch, 'decoder_input_ids': batch['decoder_input_ids'].clone()}
+    text_changed['decoder_input_ids'][:, 1] = 17
+    with torch.no_grad():
+        logits, features = model(batch), model.encode(batch)
+        assert logits.shape == (2, 2) and features.shape == (2, 32)
+        for changed in (audio_changed, text_changed):
+            assert (model(changed) - logits).abs().max() > 1e-8
+            assert (model.encode(changed) - features).abs().max() > 1e-6
+    metadata = model.metadata()
+    assert metadata['architecture'] == 'mcivoice_caf'
+    assert 'single pooled tokens' in metadata['fusion']
+    assert 'acoustic attention unchanged' in metadata['masking']
+
+
+def test_decoder_padding_values_length_and_batch_companion_do_not_change_predictions():
+    model = build_model(mcivoice_config(), 2).eval()
+    batch = inputs()
+    short = {key: value[:1].clone() for key, value in batch.items()}
+    short['decoder_input_ids'] = short['decoder_input_ids'][:, :3]
+    short['decoder_attention_mask'] = short['decoder_attention_mask'][:, :3]
+    padded = {key: value[:1].clone() for key, value in batch.items()}
+    padded['decoder_input_ids'] = torch.tensor([[1, 5, 2, 14, 18, 12, 11, 13]])
+    padded['decoder_attention_mask'] = torch.tensor([[1, 1, 1, 0, 0, 0, 0, 0]])
+    with torch.no_grad():
+        for fn in (model, model.encode):
+            reference = fn(short)
+            assert torch.allclose(reference, fn(padded), atol=1e-6)
+            assert torch.allclose(reference, fn(batch)[:1], atol=1e-6)
+
+
+def test_retrieval_uses_backbone_only_and_masked_last_layer_means():
+    model = build_model(mcivoice_config(), 2).eval()
+    batch = inputs()
+    with torch.no_grad():
+        outputs = model.encoder(**batch, use_cache=False, return_dict=True)
+        audio_mask = batch['attention_mask'][:, ::2].unsqueeze(-1)
+        text_mask = batch['decoder_attention_mask'].unsqueeze(-1)
+        expected = torch.cat(((outputs.encoder_last_hidden_state * audio_mask).sum(1) / audio_mask.sum(1),
+                              (outputs.last_hidden_state * text_mask).sum(1) / text_mask.sum(1)), -1)
+        for parameter in model.classifier.parameters():
+            parameter.normal_(mean=100, std=5)
+        hook = model.classifier.register_forward_hook(lambda *_: pytest.fail('encode called the added head'))
+        assert torch.equal(model.encode(batch), expected)
+        hook.remove()
+
+
+@pytest.mark.parametrize('scope', ['encoder', 'decoder', 'both', 'decoder_cross_attention'])
+@pytest.mark.parametrize('placement', ['early', 'late'])
+def test_adapter_scope_placement_gradients_and_restore(scope, placement):
+    torch.manual_seed(4)
+    config = mcivoice_config()
+    model = build_model(config, 2)
+    base = deepcopy(model).eval()
+    policy = {'policy': 'lora_classifier', 'scope': scope, 'placement': placement,
+              'num_layers': 1, 'rank': 2, 'alpha': 4, 'dropout': 0.0}
+    stats = configure_updates(model, policy)
+    index = 0 if placement == 'early' else 2
+    names = stats['adapter_modules']
+    assert names and all(f'.layers.{index}.' in name for name in names)
+    if scope == 'both':
+        assert {name.split('.')[0] for name in names} == {'encoder', 'decoder'}
+    else:
+        expected_scope = 'decoder' if scope == 'decoder_cross_attention' else scope
+        assert all(name.startswith(expected_scope + '.') for name in names)
+    if scope == 'decoder_cross_attention':
+        assert all('.encoder_attn.' in name for name in names)
+        assert len(names) == 4
+    model.eval()
+    batch = inputs()
+    with torch.no_grad():
+        assert torch.allclose(base(batch), model(batch), atol=1e-6)
+    before = {name: value.detach().clone() for name, value in model.named_parameters()}
+    model.train()
+    if scope == 'encoder':
+        assert model.encoder.encoder.training and not model.encoder.decoder.training
+    elif scope in {'decoder', 'decoder_cross_attention'}:
+        assert not model.encoder.encoder.training and model.encoder.decoder.training
+    loss = torch.nn.functional.cross_entropy(model(batch), torch.tensor([0, 1]))
+    loss.backward()
+    assert any(p.grad is not None and p.grad.abs().sum() > 0
+               for name, p in model.named_parameters() if 'lora_B' in name)
+    torch.optim.SGD([p for p in model.parameters() if p.requires_grad], lr=.2).step()
+    for name, parameter in model.named_parameters():
+        if not parameter.requires_grad:
+            assert torch.equal(before[name], parameter) and parameter.grad is None
+    groups = parameter_groups(model)
+    assert not {id(p) for p in groups['encoder']} & {id(p) for p in groups['head']}
+    assert sum(p.numel() for group in groups.values() for p in group) == stats['trainable_parameters']
+    restored = build_model(config, 2)
+    configure_updates(restored, policy)
+    restored.load_state_dict(model.state_dict(), strict=True)
+    restored.eval(); model.eval()
+    with torch.no_grad():
+        assert torch.equal(model(batch), restored(batch))
+
+
+@pytest.mark.parametrize('policy', ['full', 'classifier_only', 'encoder_lora_only', 'lora_classifier'])
+def test_complete_update_policies_and_independent_frozen_modes(policy):
+    model = build_model(mcivoice_config(), 2)
+    stats = configure_updates(model, {'policy': policy, 'rank': 2, 'dropout': 0.0})
+    model.train()
+    if policy == 'full':
+        assert all(parameter.requires_grad for parameter in model.parameters())
+        assert model.encoder.encoder.training and model.encoder.decoder.training
+    elif policy == 'classifier_only':
+        assert all(parameter.requires_grad for parameter in model.classifier.parameters())
+        assert not any(parameter.requires_grad for parameter in model.encoder.parameters())
+        assert not model.encoder.training and model.classifier.training
+    elif policy == 'encoder_lora_only':
+        assert stats['scope'] == 'encoder' and stats['head_trainable_parameters'] == 0
+        assert not model.encoder.decoder.training and not model.classifier.training
+    else:
+        assert stats['scope'] == 'both'
+        assert set(stats['selected_layers_by_scope']) == {'encoder', 'decoder'}
+    model(inputs()).square().sum().backward()
+    assert any(p.grad is not None and p.grad.abs().sum() for p in model.parameters() if p.requires_grad)
+
+
+def test_incompatible_adapter_layout_rejected_and_repeat_policy_is_idempotent():
+    model = build_model(mcivoice_config(), 2)
+    policy = {'policy': 'lora_classifier', 'scope': 'decoder', 'rank': 2}
+    assert configure_updates(model, policy) == configure_updates(model, policy)
+    with pytest.raises(ValueError, match='different layer'):
+        configure_updates(model, {**policy, 'scope': 'encoder'})
+    with pytest.raises(ValueError, match='scope=encoder'):
+        configure_updates(build_model(mcivoice_config(), 2), {'policy': 'encoder_lora_only', 'scope': 'decoder'})
+
+
+def test_gradient_checkpointing_keeps_gradients_through_frozen_decoder():
+    model = build_model(mcivoice_config(gradient_checkpointing=True), 2)
+    configure_updates(model, {'policy': 'encoder_lora_only', 'rank': 2})
+    model.train()
+    model(inputs()).square().sum().backward()
+    assert any(p.grad is not None and p.grad.abs().sum() > 0
+               for name, p in model.named_parameters() if 'lora_B' in name)
+
+
+def test_local_pretrained_loading_keeps_both_encoder_and_decoder_weights(tmp_path):
+    original = build_model(mcivoice_config(), 2)
+    original.encoder.save_pretrained(tmp_path)
+    loaded = build_model(mcivoice_config(name=str(tmp_path), pretrained=True, local_files_only=True), 2)
+    assert set(original.encoder.state_dict()) == set(loaded.encoder.state_dict())
+    assert all(torch.equal(value, loaded.encoder.state_dict()[key])
+               for key, value in original.encoder.state_dict().items())
+
+
+@pytest.mark.parametrize('case', ['missing_text', 'missing_mask', 'empty_mask', 'nonbinary_mask', 'left_padding', 'too_long'])
+def test_invalid_multimodal_inputs_fail_explicitly(case):
+    model = build_model(mcivoice_config(), 2)
+    batch = inputs()
+    if case == 'missing_text':
+        del batch['decoder_input_ids']
+    elif case == 'missing_mask':
+        del batch['attention_mask']
+    elif case == 'empty_mask':
+        batch['decoder_attention_mask'][0] = 0
+    elif case == 'nonbinary_mask':
+        batch['attention_mask'][0, 0] = 2
+    elif case == 'left_padding':
+        batch['decoder_attention_mask'][0] = torch.tensor([0, 0, 1, 1, 1])
+    else:
+        batch['decoder_input_ids'] = torch.ones(2, 25, dtype=torch.long)
+        batch['decoder_attention_mask'] = torch.ones(2, 25, dtype=torch.long)
+    with pytest.raises(ValueError):
+        model(batch)
+
+
+def test_invalid_layer_depth_and_modality_fail_explicitly():
+    with pytest.raises(ValueError, match='enc_use_layers'):
+        build_model(mcivoice_config(enc_use_layers=10), 2)
+    with pytest.raises(ValueError, match='modality'):
+        build_model(mcivoice_config(modality='text'), 2)

@@ -181,3 +181,31 @@ def test_smoke_excluded_and_duplicate_experiment_seeds_rejected(tmp_path):
     _write(tmp_path, "copied_adaptation")
     with pytest.raises(ValueError, match="Duplicate seeds"):
         transfer_report(tmp_path, tmp_path / "transfer.csv")
+
+
+def test_architecture_matching_and_adapter_scope_reporting(tmp_path):
+    def caf(config):
+        config['model']['architecture'] = 'mcivoice_caf'
+
+    _write(tmp_path, 'encoder_reference', method='separate')
+    _write(tmp_path, 'caf_without_matching_reference', change=caf)
+    output = tmp_path / 'transfer.csv'
+    transfer_report(tmp_path, output)
+    row = _rows(output)[0]
+    assert row['architecture'] == 'mcivoice_caf'
+    assert row['adapter_scope'] == 'not_applicable'
+    assert row['status'] == 'missing_compatible_target_only'
+
+    _write(tmp_path, 'caf_reference', method='separate', change=caf)
+    for scope in ('encoder', 'decoder', 'both'):
+        def variant(config, scope=scope):
+            caf(config)
+            config['updates'].update(policy='lora_classifier', scope=scope)
+        _write(tmp_path, f'caf_{scope}', change=variant)
+    result = transfer_report(tmp_path, output)
+    assert result['runs'] == result['groups'] == result['matched_runs'] == 4
+    for path in (output, tmp_path / 'transfer_seeds.csv'):
+        rows = _rows(path)
+        assert {row['architecture'] for row in rows} == {'mcivoice_caf'}
+        assert {row['adapter_scope'] for row in rows} == {'encoder', 'decoder', 'both', 'not_applicable'}
+    assert all(row['target_only_run'].endswith('caf_reference') for row in _rows(output))

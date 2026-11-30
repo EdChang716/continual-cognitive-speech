@@ -8,6 +8,24 @@ from pathlib import Path
 import statistics
 
 
+def report_model_metadata(config: dict) -> dict[str, str]:
+    """Expose the architecture and effective adapter scope in every report.
+
+    Older encoder-only configurations did not name an architecture or scope.
+    These display defaults do not rewrite scientific identities or merge runs.
+    """
+    architecture = config.get('model', {}).get('architecture', 'encoder_classifier')
+    updates = config.get('updates', {})
+    policy = updates.get('policy', 'full')
+    if policy not in {'encoder_lora_only', 'lora_classifier'}:
+        scope = 'not_applicable'
+    elif policy == 'encoder_lora_only' or architecture != 'mcivoice_caf':
+        scope = 'encoder'
+    else:
+        scope = updates.get('scope', 'both')
+    return {'architecture': architecture, 'adapter_scope': scope}
+
+
 def _write(path: Path, rows: list[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('w', newline='') as output:
@@ -38,6 +56,7 @@ def summarize(root: Path, output: Path, split: str = 'validation') -> dict:
         settings.pop('seed')
         group = canonical_hash(settings)[:12]
         row = {'run': str(path.parent), 'group': group, 'split': split, 'phase': config['phase'],
+               **report_model_metadata(config),
                'method': config['method'], 'order': '->'.join(config['domains']), 'seed': config['seed'],
                'updates': config['updates']['policy'], 'placement': config['updates'].get('placement', 'all'),
                'memory_capacity': result.get('memory', {}).get('capacity', 0 if config['method'] in {'joint', 'separate'} else config['memory']['capacity']),
@@ -63,7 +82,7 @@ def summarize(root: Path, output: Path, split: str = 'validation') -> dict:
         groups[group].append(row)
     _write(output, rows)
     aggregated = []
-    metadata_keys = {'phase', 'method', 'order', 'updates', 'placement', 'memory_capacity',
+    metadata_keys = {'phase', 'method', 'order', 'architecture', 'adapter_scope', 'updates', 'placement', 'memory_capacity',
                      'memory_capacity_fraction', 'memory_source_training_windows',
                      'smoke', 'head_interval', 'encoder_interval'}
     for group, values in groups.items():

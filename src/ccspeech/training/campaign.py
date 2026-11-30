@@ -68,6 +68,7 @@ def build_campaign(spec: dict) -> tuple[list[dict], list[dict]]:
         "training": {"checkpoint_every": 50},
     })
     base = merge_config(base, spec.get("overrides", {}))
+    multimodal = base["model"].get("architecture") == "mcivoice_caf"
     if base["data"]["speech_dir"] != DATASET_CONTRACT["speech_dir"]:
         raise ValueError("This campaign pins speech_v3; define a new protocol for other data")
     if base.get("runtime", {}).get("smoke") or any(
@@ -89,6 +90,12 @@ def build_campaign(spec: dict) -> tuple[list[dict], list[dict]]:
         add(1, f"core_{method}", method)
     for policy in ("classifier_only", "encoder_lora_only", "lora_classifier"):
         add(2, f"modules_{policy}", "derpp", updates={"policy": policy})
+    if multimodal:
+        # Keep the same backbone and vary the actual adapter insertion sites.
+        # The generic lora_classifier condition above adapts both branches.
+        for scope in ("encoder", "decoder", "decoder_cross_attention"):
+            add(2, f"modules_{scope}_lora_classifier", "derpp",
+                updates={"policy": "lora_classifier", "scope": scope})
     for placement in ("early", "late"):
         add(2, f"placement_{placement}", "derpp",
             updates={"policy": "lora_classifier", "placement": placement, "num_layers": 6})
@@ -115,6 +122,10 @@ def build_campaign(spec: dict) -> tuple[list[dict], list[dict]]:
                     "domains": list(order), "updates": comparison["updates"],
                     "timescales": comparison["timescales"],
                     "experiment_family": "speech_campaign/" + comparison["comparison"]})
+                if multimodal:
+                    policy = config["updates"]["policy"]
+                    if policy in {"encoder_lora_only", "lora_classifier"}:
+                        config["updates"].setdefault("scope", "encoder" if policy == "encoder_lora_only" else "both")
                 if comparison["fraction"] is None:
                     config["memory"]["capacity"] = 0
                     for key in ("capacity_fraction", "capacity_fraction_denominator", "capacity_resolved_source_count"):

@@ -2,15 +2,15 @@
 
 **Continual Adaptation for Multilingual Cognitive Speech Assessment** — Edward Chang's solo course project.
 
-The current project focuses on **English ↔ Mandarin normal cognition / mild cognitive impairment (MCI)** classification with a Whisper encoder. Compare bounded replay, historical predictions, query-local adaptation and selective parameter updates under domain-incremental learning. Amazon ↔ Yelp review classification remains an optional later extension; it is not a prerequisite for speech experiments.
+The current project focuses on **English ↔ Mandarin normal cognition / mild cognitive impairment (MCI)** classification with **MCIVoice CAF (Whisper encoder + decoder, audio + matched transcript)**. Compare bounded replay, historical predictions, query-local adaptation and selective parameter updates under domain-incremental learning. Amazon ↔ Yelp review classification remains an optional later extension; it is not a prerequisite for speech experiments.
 
-**Implemented:** data download/restore, training-ready speech windows and matched ASR text, ER/DER++/MbPA++-style experiments, smart replay, baselines, LoRA/module/frequency ablations, percentage memory budgets, measured pilot planning, resumable priority execution, validation selection, and separate final-test evaluation. **295 tests pass**, including actual tiny BERT and Whisper models; a real pretrained BERT CPU pilot also passed. Speech v3 includes completed local Whisper re-transcription and quality comparisons. Full pretrained classifier GPU experiments and research results have not yet been run. See [verification](docs/verification.md). This is a controlled adaptation of the papers, not reproduction of their published benchmark scores or a full Nested Learning/HOPE implementation.
+**Implemented:** data download/restore, training-ready speech windows and matched ASR text, ER/DER++/MbPA++-style experiments, smart replay, baselines, LoRA/module/frequency ablations, percentage memory budgets, measured pilot planning, resumable priority execution, validation selection, and separate final-test evaluation. **352 tests pass**, including actual tiny BERT and multimodal Whisper models; a real pretrained BERT CPU pilot also passed. Speech v3 includes completed local Whisper re-transcription and quality comparisons. Full pretrained classifier GPU experiments and research results have not yet been run. See [verification](docs/verification.md). This is a controlled adaptation of the papers, not reproduction of their published benchmark scores or a full Nested Learning/HOPE implementation.
 
 **Start with the speech experiments**, following the instructor's feedback: finish English-only, Mandarin-only, both sequential orders, joint training, and the module/memory ablations before moving to review text. The text implementation and data remain available for the second stage.
 
 ## Current speech campaign
 
-The [experiment plan](docs/speech_experiments.md) prepares **144 full configurations, each comparison with seeds42/43/44**, in a strict priority order. First finish independent English/Mandarin models, joint training and both directions of sequential/ER/DER++ (**24 configurations**); then module/placement ablations (**54 cumulative**), smart replay (**60**), cost-gated MbPA controls, memory-capacity sweeps and optional update frequencies. Independent-language models also report a cross-language evaluation matrix.
+The [experiment plan](docs/speech_experiments.md) prepares **162 multimodal configurations, each comparison with seeds 42/43/44**, in a strict priority order. First finish independent English/Mandarin models, joint training and both directions of sequential/ER/DER++ (**24 configurations**); then module/placement ablations (**72 cumulative**), smart replay (**78**), cost-gated MbPA controls, memory-capacity sweeps and optional update frequencies. Independent-language models also report a cross-language evaluation matrix.
 
 Replay5/10/15/20% means a fixed capacity computed from the first cohort's training windows, independently of replay batch size. Actual capacities are English17/33/49/65 and Mandarin19/38/56/75. The [protocol and references](docs/speech_experiments.md#what-the-replay-percentages-mean) explain how this relates to prior work. Smart replay is an experimental balanced representative selector, not a claimed MIR reproduction.
 
@@ -18,8 +18,8 @@ For GPU setup, measured pilots, prioritized execution and reporting, give Claude
 
 ```bash
 python -m ccspeech.training.campaign plan \
-  --spec configs/campaigns/speech_priority.json --output runs/plans/speech_48h
-python -m ccspeech.training.campaign status --plan runs/plans/speech_48h/plan.json
+  --spec configs/campaigns/speech_mcivoice_priority.json --output runs/plans/speech_mcivoice_48h
+python -m ccspeech.training.campaign status --plan runs/plans/speech_mcivoice_48h/plan.json
 ```
 
 The queue requires measured time estimates, preserves its deadline across resumes and checks complete comparison groups before starting them. The48hour window is a scheduling budget, not a runtime guarantee. Do not launch the older `speech_all` suite for this new percentage-based campaign.
@@ -42,7 +42,7 @@ An [original-audio audit](docs/audio_identity.md) separately checks source wavef
 
 The [final-source-reference audit](docs/source_cut_validation.md) established the v2 baseline against the user's final Chou texts and old windows. The v3 comparison holds references fixed: Chinese validation CER changes from **15.65% to 14.36%**; English validation WER remains **9.11%** because its eligible audio is unchanged. English comparisons use verified clip-scope references, since final Delaware task audio has additional edits. Full v3 window coverage preserves every source ASR word index after overlap deduplication. These scores measure content agreement, not independently verified speaker purity; reference-assisted extraction and unresolved boundaries remain documented limitations.
 
-Text preparation preserves full raw sources, uses deterministic balanced splits, and filters normalized duplicates across domains and splits. Official speech-test diagnoses stay under `data/locked/`; training never opens them. Matching text is included for inspection and future work; the current speech classifier consumes **audio only**, using the Whisper encoder and a linear head.
+Text preparation preserves full raw sources, uses deterministic balanced splits, and filters normalized duplicates across domains and splits. Official speech-test diagnoses stay under `data/locked/`; training never opens them. The main speech classifier consumes **both audio and its matched ASR transcript**, using MCIVoice CAF with explicit padding masks. All baseline and CL comparisons share this architecture. See [architecture and porting details](docs/mcivoice_architecture.md); the earlier audio-only campaign remains available separately as `configs/campaigns/speech_priority.json`.
 
 ## 1. Install on RunPod or your machine
 
@@ -84,7 +84,8 @@ Restore verifies archive and per-file hashes and refuses conflicting local data.
 
 ```bash
 python -m ccspeech.data.speech_v3 prepare --data-root data
-python -m ccspeech preflight --config configs/experiments/speech_derpp.json
+python -m ccspeech.training.campaign plan --spec configs/campaigns/speech_mcivoice_priority.json --output runs/plans/speech_mcivoice_48h
+python -m ccspeech preflight --config runs/plans/speech_mcivoice_48h/0018.json
 # After restoring the optional text package:
 python -m ccspeech preflight --config configs/experiments/text_derpp.json
 ```
@@ -93,22 +94,25 @@ Preflight verifies split separation and speech WAV hashes without loading models
 
 The model loader reads `data/processed/speech_v3/{train,validation,test}.csv`; audio paths are relative to `data/`. Detailed word times and original-audio time maps are in `segments.jsonl`; review-only sources are in `quarantined_recordings.jsonl`. Quality comparisons are in `data/reports/speech_v3/quality/`. Do not add quarantined sources to model CSVs or combine v2/v3 windows. All current speech configs explicitly select v3; the [v3 guide](docs/speech_preprocessing_v3.md) also documents how to reproduce v2.
 
-## 3. Run a pilot, then a full configuration
+## 3. Run MCIVoice pilots, then the priority campaign
 
 Pilots use the actual configured pretrained backbone but deliberately limit training/evaluation. They are marked `smoke=true` and cannot produce a final-test report through the CLI.
 
 ```bash
-python -m ccspeech run --config configs/experiments/text_pilot.json
-python -m ccspeech run --config configs/experiments/speech_pilot.json
-
-# Full data, DER++ example; reverse order/method through a suite below.
-python -m ccspeech run --config configs/experiments/text_derpp.json
-python -m ccspeech run --config configs/experiments/speech_derpp.json
+python -m ccspeech.training.pilots plan \
+  --campaign runs/plans/speech_mcivoice_48h/plan.json \
+  --output runs/plans/speech_mcivoice_pilots_core \
+  --comparison reference_separate --comparison reference_joint \
+  --comparison core_sequential --comparison core_er --comparison core_derpp
+python -m ccspeech run-plan --plan runs/plans/speech_mcivoice_pilots_core/plan.json \
+  --all --output-root runs/mcivoice_pilots --resume
 ```
 
-Use `--device cpu` for a CPU pilot. Use `--data-root /workspace/data` if needed. Source checkpoints are trained once per compatible seed/order/memory/data configuration, then reused across methods and update policies. Adaptation begins with an already-trained classification head. Resume an interrupted run with the **same command plus `--resume`**. Optimizer moments, pending multi-timescale gradients, memory, data cursor, and RNG state are restored. Completed matching runs are skipped.
+Continue with timing estimation and measured group admission in [the RunPod handoff](docs/claude_runpod_speech.md). Use `--data-root /workspace/data` if needed. Source checkpoints are trained once per compatible architecture/seed/order/memory/data configuration, then reused across methods and update policies. Adaptation begins with already-trained fusion/classification modules. Resume an interrupted run with the **same command plus `--resume`**. Optimizer moments, pending multi-timescale gradients, memory, data cursor, and RNG state are restored. Completed matching runs are skipped. Encoder-only pilot measurements cannot be reused for MCIVoice.
 
-## 4. Plan the comparisons explicitly
+## 4. Optional earlier text and encoder-only suites
+
+The following generic suites predate the prioritized MCIVoice campaign. They remain available for separate experiments; use the campaign above for the current audio-plus-transcript project. The standalone `configs/experiments/speech_*.json` examples also retain the earlier encoder-only architecture.
 
 | Family | What it compares |
 | --- | --- |

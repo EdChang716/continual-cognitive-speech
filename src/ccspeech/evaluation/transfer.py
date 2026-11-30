@@ -16,6 +16,7 @@ from pathlib import Path
 import statistics
 
 from ccspeech.training.config import canonical_hash, semantic_config
+from .summarize import report_model_metadata
 
 METRICS = ("accuracy", "macro_f1", "balanced_accuracy", "auroc")
 NOTE = (
@@ -141,6 +142,7 @@ def transfer_report(root: Path, output: Path, split: str = "validation", *,
         identity = {"config": settings, "data_fingerprint": result.get("data_fingerprint"),
                     "test_data_fingerprint": report.get("test_data_fingerprint") if split == "test" else None}
         row = {"run": str(item["path"]), "group": canonical_hash(identity)[:16],
+               **report_model_metadata(config),
                "split": split, "method": config["method"], "seed": config["seed"],
                "order": f"{source}->{target}", "source": source, "target": target,
                "updates": config["updates"]["policy"], "placement": config["updates"].get("placement", "all"),
@@ -190,7 +192,7 @@ def transfer_report(root: Path, output: Path, split: str = "validation", *,
         grouped[row["group"]].append(row)
 
     summaries = []
-    metadata = ("split", "method", "order", "source", "target", "updates", "placement",
+    metadata = ("split", "method", "order", "source", "target", "architecture", "adapter_scope", "updates", "placement",
                 "memory_capacity", "memory_capacity_fraction", "head_interval", "encoder_interval")
     for group, values in grouped.items():
         observed = {row["seed"] for row in values}

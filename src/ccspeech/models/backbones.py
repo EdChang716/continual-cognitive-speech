@@ -81,6 +81,12 @@ def build_model(config: dict[str, Any], num_classes: int) -> Classifier:
     ``pretrained=False`` is never inferred from a failed model download. It must
     be explicitly selected and accompanied by a configuration dictionary.
     """
+    architecture = config.get("architecture")
+    if architecture == "mcivoice_caf":
+        from .mcivoice import build_mcivoice
+        return build_mcivoice(config, num_classes)
+    if architecture not in {None, "encoder_only"}:
+        raise ValueError(f"Unknown model architecture: {architecture}")
     from transformers import BertConfig, BertModel, WhisperConfig, WhisperModel
     from transformers.models.whisper.modeling_whisper import WhisperEncoder
 

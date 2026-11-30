@@ -1,5 +1,15 @@
 # Verification record
 
+## MCIVoice multimodal campaign — 2026-11-30
+
+- **352 automated tests passed** in the pinned Python 3.12 training environment. New tests exercise real tiny Whisper encoder-decoder CAF forwards, transcript/audio sensitivity, decoder padding and batch-companion invariance, all adapter scopes, frozen-branch gradient flow, local pretrained save/reload, and exact interrupted/resumed LoRA state. End-to-end tests cover all nine training methods, both DER++ orders, reference matrices, replay audio/transcript pairing, architecture-specific source caches and explicit final-test access.
+- **162 full configurations across 28 groups** were generated and validated with common MCIVoice model settings, seeds 42/43/44, and both sequential orders. P0/P1 remains 24 configurations; the extra decoder insertion controls make P2 cumulative 72. Five new core GPU pilot configurations were generated but not run. Earlier encoder-only plans and measurements remain separate.
+- **Actual v3 training/validation transcripts were tokenized with the pinned public Whisper-medium tokenizer.** No training or validation transcript exceeded 448 decoder positions including the fixed prompt and EOS boundaries. Maximum lengths: English training 137, Mandarin training 131, English validation 123, Mandarin validation 110. One Mandarin validation transcript was empty and retained its existing flag. No test labels were read.
+- **Actual multimodal collation passed** for English and Mandarin training/validation audio: finite `[4,80,3000]` features, acoustic masks, decoder IDs and length-based decoder masks. Evidence is in the ignored local `artifacts/verification/mcivoice_collation.json`. Only small public tokenizer/config files were fetched; no full pretrained classifier weights or GPU training were launched.
+- The port follows the user's CAF implementation at MCIVoice commit `80c2bfaec794f93918620dd0966b99c369359846`, correcting padding masks and documenting pooled single-token fusion and common CL training choices. It does not reuse old clinical checkpoints or claim legacy score reproduction. The v3 audio, transcripts, participant splits and private Drive archive are unchanged.
+
+See [MCIVoice architecture](mcivoice_architecture.md) and the updated [RunPod handoff](claude_runpod_speech.md). Full pretrained GPU execution, CUDA memory, performance gains and completion within two days remain to be measured on the user's pod.
+
 ## Prioritized speech campaign — 2026-11-30
 
 - **295 automated tests passed** in the pinned Python3.12 training environment. Coverage includes actual tiny BERT/Whisper training, smart representative replay and exact resume, percentage-budget validation, reference cross-language matrices, strict transfer-baseline matching, three-seed completeness, immutable plans, queue resume/deadline/disk admission, data-tampering rejection and measured-pilot provenance.

@@ -127,7 +127,7 @@ def test_reference_costs_include_all_independently_trained_models(plan, tmp_path
     assert components["final_evaluation"] == pytest.approx(19.6 * (2 if comparison == "reference_separate" else 1))
 
 
-@pytest.mark.parametrize("problem", ["cpu", "threads", "data", "model", "loaded_revision", "random_model", "partial_train", "empty_eval", "zero_batches", "short_pilot", "nan_elapsed", "query_count", "missing_source", "source_hardware", "missing_source_hardware", "not_smoke", "missing_gpu"])
+@pytest.mark.parametrize("problem", ["cpu", "threads", "data", "model", "architecture", "loaded_revision", "random_model", "partial_train", "empty_eval", "zero_batches", "short_pilot", "nan_elapsed", "query_count", "missing_source", "source_hardware", "missing_source_hardware", "not_smoke", "missing_gpu"])
 def test_invalid_pilot_evidence_is_rejected(plan, tmp_path, problem):
     write_pilots(plan, tmp_path / "pilots", ["core_er"])
     path, root = tmp_path / "pilots/plan.json", tmp_path / "runs"
@@ -140,6 +140,8 @@ def test_invalid_pilot_evidence_is_rejected(plan, tmp_path, problem):
         result["data_fingerprint"]["processed/speech_v3/train.csv"] = "different"
     elif problem == "model":
         result["config"]["model"]["name"] = "another-model"
+    elif problem == "architecture":
+        metadata["model"]["architecture"] = "mcivoice_caf"
     elif problem == "loaded_revision":
         metadata["model"]["resolved_revision"] = "different"
     elif problem == "random_model":

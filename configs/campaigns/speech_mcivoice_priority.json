@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "phase": "speech",
+  "seeds": [42, 43, 44],
+  "overrides": {
+    "model": {
+      "architecture": "mcivoice_caf",
+      "enc_use_layers": 10,
+      "dec_use_layers": 10,
+      "fusion_num_heads": 4,
+      "hidden_size": 128,
+      "dropout": 0.1,
+      "prompt_prefix_style": "legacy_eos",
+      "prompt_text": "CI classification ",
+      "reference_repository": "https://github.com/EdChang716/MCIVoice_multilingual",
+      "reference_commit": "80c2bfaec794f93918620dd0966b99c369359846"
+    },
+    "data": {"speech_dir": "processed/speech_v3"},
+    "training": {
+      "source_epochs": 5,
+      "target_epochs": 5,
+      "batch_size": 2,
+      "precision": "float32",
+      "checkpoint_every": 50,
+      "max_length": 448
+    },
+    "evaluation": {"batch_size": 4, "bootstrap_samples": 1000},
+    "memory": {"replay_batch_size": 2},
+    "runtime": {"device": "cuda", "num_threads": 4}
+  }
+}

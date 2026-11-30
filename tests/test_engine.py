@@ -327,3 +327,158 @@ def test_independent_language_models_report_both_domains_with_own_selection(prep
             assert (output / 'validation' / trained_on / f'{tested_on}_participants.csv').is_file()
     tested = _json(final_test(output, allow_smoke=True))
     assert all(set(row['domains']) == {'en', 'zh'} for row in tested['reference_matrix'].values())
+
+
+@pytest.fixture
+def offline_whisper_tokenizer(monkeypatch):
+    """Deterministic transcript tokens; no model/tokenizer download in tests."""
+    from transformers import WhisperTokenizer
+    seen = []
+
+    class Tokenizer:
+        eos_token_id = 2
+        pad_token_id = 2
+
+        def __call__(self, texts, **kwargs):
+            assert kwargs['add_special_tokens'] is False
+            seen.extend(texts)
+            return {'input_ids': [[3 + sum(word.encode('utf-8')) % 10 for word in text.split()]
+                                  for text in texts]}
+
+    monkeypatch.setattr(WhisperTokenizer, 'from_pretrained', lambda *args, **kwargs: Tokenizer())
+    return seen
+
+
+def _mcivoice_config(configure, method='derpp'):
+    config = configure('speech', method)
+    config['model'].update(architecture='mcivoice_caf', enc_use_layers=2, dec_use_layers=1,
+                           fusion_num_heads=2, hidden_size=8, dropout=.1)
+    config['model']['random_config']['max_target_positions'] = 16
+    return config
+
+
+def test_mcivoice_all_methods_both_orders_replay_and_reference_baselines(
+        prepared, tmp_path, monkeypatch, offline_whisper_tokenizer):
+    root, configure = prepared
+    runs = tmp_path / 'mcivoice-runs'
+    source_caches = {}
+    saved_derpp = None
+    original_open = Path.open
+    blocked = {root / 'locked/taukadial/test_labels.csv', root / 'processed/speech_v2/test.csv'}
+
+    def guarded(path, *args, **kwargs):
+        if path in blocked:
+            raise AssertionError('MCIVoice training accessed a locked test file')
+        return original_open(path, *args, **kwargs)
+
+    cases = [(method, ['en', 'zh']) for method in (
+        'joint', 'separate', 'sequential', 'er', 'derpp', 'smart_er',
+        'sparse_replay', 'mbpa', 'mbpa_random')]
+    cases.append(('derpp', ['zh', 'en']))
+    for method, domains in cases:
+        config = _mcivoice_config(configure, method)
+        config['domains'] = domains
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, 'open', guarded)
+            output = run_experiment(config, output_root=runs)
+        result = _json(output / 'result.json')
+        assert result['config']['model']['architecture'] == 'mcivoice_caf'
+        assert set(result['validation']['final']['domains']) == {'en', 'zh'}
+        assert run_experiment(config, output_root=runs, resume=True) == output
+        if method in {'joint', 'separate'}:
+            expected = {'joint'} if method == 'joint' else {'en', 'zh'}
+            assert set(result['checkpoints']) == set(result['reference_matrix']) == expected
+            for trained_on, relative in result['checkpoints'].items():
+                checkpoint = read_checkpoint(output / relative)
+                assert not checkpoint['memory_state']['entries']
+                selected = set(checkpoint['validation']['domains'])
+                assert selected == ({'en', 'zh'} if trained_on == 'joint' else {trained_on})
+        else:
+            source_caches.setdefault(tuple(domains), set()).add(result['source_cache'])
+            checkpoint = read_checkpoint(output / 'target/best.pt')
+            memory = checkpoint['memory_state']['entries']
+            assert len(memory) == (0 if method == 'sequential' else 2)
+            for entry in memory:
+                assert entry['record']['split'] == 'train'
+                assert entry['record']['matched_transcript'] == 'synthetic example'
+                assert '_audio_file' not in entry['record']
+                assert entry['logits'].shape == (2,)
+                assert entry['key'].shape == (16,)
+            if method == 'derpp':
+                assert checkpoint['training_stats']['label_replay_presentations'] == 6
+                assert checkpoint['training_stats']['distill_presentations'] == 6
+                if domains == ['en', 'zh']:
+                    saved_derpp = (config, output)
+            elif method in {'mbpa', 'mbpa_random'}:
+                assert all(report['cost']['adapted_queries'] == 2 for report in
+                           result['validation']['final']['domains'].values())
+        tested = _json(final_test(output, allow_smoke=True))
+        assert set(tested['final']['domains']) == {'en', 'zh'}
+        assert all(report['metrics']['n'] == 2 for report in tested['final']['domains'].values())
+        if method == 'separate':
+            assert all(set(report['domains']) == {'en', 'zh'} for report in tested['reference_matrix'].values())
+    assert len(source_caches[('en', 'zh')]) == len(source_caches[('zh', 'en')]) == 1
+    assert source_caches[('en', 'zh')].isdisjoint(source_caches[('zh', 'en')])
+    assert offline_whisper_tokenizer and all('synthetic example' in text for text in offline_whisper_tokenizer)
+
+    # A restored trained classifier must really use the matched transcript:
+    # identical audio with different words produces different decoder features/logits.
+    from ccspeech.models import build_model
+    from ccspeech.training.data import make_collator, load_records
+    config, output = saved_derpp
+    restored = build_model(config['model'], 2)
+    checkpoint = read_checkpoint(output / 'target/best.pt')
+    restored.load_state_dict(checkpoint['model_state'], strict=True)
+    restored.eval()
+    collator = make_collator(config['model'], config['training']['max_length'])
+    record = load_records(config['data'], 'validation', 'en')[0]
+    changed = dict(record, matched_transcript='alternate different')
+    batch = collator([record, changed])['inputs']
+    assert torch.equal(batch['input_features'][0], batch['input_features'][1])
+    assert not torch.equal(batch['decoder_input_ids'][0], batch['decoder_input_ids'][1])
+    with torch.no_grad():
+        logits, features = restored(batch), restored.encode(batch)
+    assert not torch.allclose(features[0], features[1], atol=1e-7, rtol=1e-7)
+    assert not torch.allclose(logits[0], logits[1], atol=1e-7, rtol=1e-7)
+
+    # The older acoustic-only architecture cannot reuse a CAF source cache.
+    legacy = run_experiment(configure('speech', 'derpp'), output_root=runs)
+    legacy_cache = _json(legacy / 'result.json')['source_cache']
+    assert all(legacy_cache not in entries for entries in source_caches.values())
+
+
+def test_mcivoice_lora_resume_restores_backbone_fusion_and_replay(
+        prepared, tmp_path, monkeypatch, offline_whisper_tokenizer):
+    _, configure = prepared
+    config = _mcivoice_config(configure)
+    config['updates'].update(policy='lora_classifier', scope='both', rank=2, alpha=4,
+                              dropout=.1, placement='all')
+    config['timescales'] = {'head_interval': 1, 'encoder_interval': 2}
+    uninterrupted = run_experiment(config, output_root=tmp_path / 'complete')
+    from ccspeech.training import loop
+    writer = loop.atomic_checkpoint
+    interrupted = False
+
+    def stop_after_checkpoint(path, state):
+        nonlocal interrupted
+        writer(path, state)
+        if path.parent.name == 'target' and path.name == 'last.pt' and not interrupted:
+            interrupted = True
+            raise RuntimeError('simulated MCIVoice interruption')
+
+    resumed_root = tmp_path / 'resume'
+    with monkeypatch.context() as patch:
+        patch.setattr(loop, 'atomic_checkpoint', stop_after_checkpoint)
+        with pytest.raises(RuntimeError, match='MCIVoice interruption'):
+            run_experiment(config, output_root=resumed_root)
+    resumed = run_experiment(config, output_root=resumed_root, resume=True)
+    first = read_checkpoint(uninterrupted / 'target/last.pt')
+    second = read_checkpoint(resumed / 'target/last.pt')
+    for key in ('model_state', 'optimizer_state', 'memory_state'):
+        _assert_tree(first[key], second[key])
+    names = set(second['model_state'])
+    assert any('encoder.encoder.layers.' in name and 'lora_A' in name for name in names)
+    assert any('encoder.decoder.layers.' in name and 'lora_A' in name for name in names)
+    assert any(name.startswith('classifier.cross_fusion_head.') for name in names)
+    tested = _json(final_test(resumed, allow_smoke=True))
+    assert set(tested['final']['domains']) == {'en', 'zh'}

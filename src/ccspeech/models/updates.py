@@ -82,6 +82,8 @@ def configure_updates(model: Classifier, config: dict) -> dict:
         raise ValueError(f"Unknown update policy: {policy}")
     model.requires_grad_(False)
     selected = []
+    selected_by_scope = {}
+    scope = "both" if getattr(model, "architecture", None) == "mcivoice_caf" else "encoder"
     adapted_names = []
     existing = {name: module for name, module in model.encoder.named_modules() if isinstance(module, LoRALinear)}
     if policy == "full":
@@ -91,8 +93,20 @@ def configure_updates(model: Classifier, config: dict) -> dict:
     elif policy == "classifier_only":
         model.classifier.requires_grad_(True)
     else:
-        layers = _layers(model)
-        selected = _layer_indices(len(layers), config.get("placement", "all"), config.get("num_layers"))
+        multimodal = getattr(model, "architecture", None) == "mcivoice_caf"
+        scope = config.get("scope", "both" if multimodal and policy == "lora_classifier" else "encoder")
+        if scope not in {"encoder", "decoder", "both", "decoder_cross_attention"}:
+            raise ValueError("Unknown LoRA scope")
+        if (not multimodal or policy == "encoder_lora_only") and scope != "encoder":
+            raise ValueError("This model or encoder_lora_only policy requires scope=encoder")
+        if multimodal:
+            layer_groups = {}
+            if scope in {"encoder", "both"}:
+                layer_groups["encoder"] = (model.encoder.encoder.layers, "encoder.layers")
+            if scope in {"decoder", "both", "decoder_cross_attention"}:
+                layer_groups["decoder"] = (model.encoder.decoder.layers, "decoder.layers")
+        else:
+            layer_groups = {"encoder": (_layers(model), "encoder.layer" if model.modality == "text" else "layers")}
         targets = config.get("targets") or (["query", "value"] if model.modality == "text" else
                                              ["q_proj", "k_proj", "v_proj", "out_proj", "fc1", "fc2"])
         if not isinstance(targets, list) or not targets or any(not isinstance(target, str) for target in targets):
@@ -100,17 +114,22 @@ def configure_updates(model: Classifier, config: dict) -> dict:
         rank = config.get("rank", 8)
         alpha = float(config.get("alpha", 2 * rank))
         dropout = float(config.get("dropout", 0.05))
-        prefix = "encoder.layer" if model.modality == "text" else "layers"
         desired = []
-        for index in selected:
-            layer = layers[index]
-            for relative, module in list(layer.named_modules()):
-                if relative and _matches(relative, targets) and isinstance(module, (nn.Linear, LoRALinear)):
-                    name = f"{prefix}.{index}.{relative}"
-                    desired.append((layer, relative, name, module))
-        if not desired or any(not any(name.startswith(f"{prefix}.{index}.") for _, _, name, _ in desired)
-                              for index in selected):
-            raise ValueError("No requested linear targets found in one or more selected layers")
+        for group, (layers, prefix) in layer_groups.items():
+            indices = _layer_indices(len(layers), config.get("placement", "all"), config.get("num_layers"))
+            selected_by_scope[group] = indices
+            selected.extend(index for index in indices if index not in selected)
+            for index in indices:
+                layer = layers[index]
+                count_before = len(desired)
+                for relative, module in list(layer.named_modules()):
+                    if scope == "decoder_cross_attention" and not relative.startswith("encoder_attn."):
+                        continue
+                    if relative and _matches(relative, targets) and isinstance(module, (nn.Linear, LoRALinear)):
+                        name = f"{prefix}.{index}.{relative}"
+                        desired.append((layer, relative, name, module))
+                if len(desired) == count_before:
+                    raise ValueError("No requested linear targets found in one or more selected layers")
         if existing and set(existing) != {name for _, _, name, _ in desired}:
             raise ValueError("Existing adapters use a different layer or target layout")
         for layer, relative, name, module in desired:
@@ -135,6 +154,8 @@ def configure_updates(model: Classifier, config: dict) -> dict:
     return {
         "policy": policy,
         "selected_layers": selected,
+        "selected_layers_by_scope": selected_by_scope,
+        "scope": scope,
         "adapter_modules": adapted_names,
         "total_parameters": sum(parameter.numel() for parameter in model.parameters()),
         "trainable_parameters": trainable,
