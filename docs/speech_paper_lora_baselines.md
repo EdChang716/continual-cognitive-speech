@@ -1,5 +1,7 @@
 # Paper-recipe LoRA baseline comparison
 
+**Current status (2026-12-01):** the user chose to finish the six single-language fits and tests while the input/model audit ran. All six fits and tests completed with verified backups; Joint is deferred. `SOURCE_ONLY.json` blocks the original full queue. The [completed input/model audit](input_model_audit_20261201.md) documents verified equivalence, remaining differences and reference-execution controls. The run commands below describe the original full plan and must not be used to bypass that campaign state.
+
 This separate campaign reruns English-only, Mandarin-only and joint training with seeds **31, 42, 200**. It transfers the audited MCIVoice/Whisper-DRF recipes while preserving the existing TAUKADIAL v4 audio, ASR text, participant splits, tail rule and official diagnoses. It does not overwrite the earlier full-Whisper r4 campaign or restore old clinical weights.
 
 The input audit found substantive differences from the old project: source-assisted reference text versus current ASR, different participant splits and some differing diagnoses. Source audio correspondence does not make the experiments identical. Current inputs and all differences remain versioned; no diagnosis is changed to match the old project. The user requested the previous campaign's test results before this rerun, so these experiments are declared diagnostic follow-ups, not a newly untouched test evaluation.
