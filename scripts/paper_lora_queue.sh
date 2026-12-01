@@ -9,6 +9,10 @@ if [ -f "$RUN/AUDIT_HOLD.json" ]; then
   echo "Campaign held for input/model audit; see $RUN/AUDIT_HOLD.json" >&2
   exit 1
 fi
+if [ -f "$RUN/SOURCE_ONLY.json" ]; then
+  echo "Only the source group is authorized; the nine-job queue includes deferred Joint fits." >&2
+  exit 1
+fi
 if tmux has-session -t "$SESSION" 2>/dev/null || pgrep -f '[c]cspeech( v2 run|\.training\.paper_baselines run)' >/dev/null; then
   echo "An experiment worker/session is already active; inspect before launching." >&2
   exit 1

@@ -31,6 +31,12 @@ def test_audit_hold_blocks_training_even_with_unopened_test_gate(tmp_path):
     assert campaign.status()["final_test_opened"] is False
     hold.unlink()
     campaign.assert_training_allowed()
+    (tmp_path / "SOURCE_ONLY.json").write_text('{}')
+    campaign.assert_training_allowed()  # User allowed single-language work to continue.
+    with pytest.raises(RuntimeError, match="Only source fits"):
+        campaign.admit_group("J", [{"kind": "joint"}])
+    with pytest.raises(RuntimeError, match="Joint is deferred"):
+        campaign._run_joint({"kind": "joint"}, {}, root / "unused")
 
 
 def test_report_recovers_interrupted_frozen_manifest_after_test_gate(tmp_path, monkeypatch):

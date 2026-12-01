@@ -145,6 +145,11 @@ class PaperBaselineCampaign(Campaign):
         assert_not_held(self.root)
         return super().assert_training_allowed()
 
+    def admit_group(self, name, jobs):
+        if (self.root.parent / "SOURCE_ONLY.json").exists() and any(j["kind"] != "source" for j in jobs):
+            raise RuntimeError("Only source fits are authorized while the parity audit proceeds")
+        return super().admit_group(name, jobs)
+
     def validation_report(self, model, collator, records, memory, config):
         if any(row["split"] != "validation" for rows in records.values() for row in rows):
             raise ValueError("Checkpoint selection only accepts validation records")
@@ -159,6 +164,8 @@ class PaperBaselineCampaign(Campaign):
         return result
 
     def _run_joint(self, job, config, directory):
+        if (self.root.parent / "SOURCE_ONLY.json").exists():
+            raise RuntimeError("Joint is deferred while the parity audit proceeds")
         result = super()._run_joint(job, config, directory)
         result.update(selection=config["selection_protocol"], recipe=config["recipe"],
                       updates=config["updates"], recipe_model=config["model"])
