@@ -10,6 +10,8 @@ The current project focuses on **English ↔ Mandarin normal cognition / mild co
 
 ## Current: paper-recipe LoRA baselines
 
+The six single-language fits/tests have completed. Joint and broader CL runs are deferred while [seed-31 learning diagnostics](docs/learning_diagnostics.md) investigate the English collapse. Diagnostics use TRAIN/validation only and preserve the completed campaign.
+
 The December 1 follow-up runs **English-only, Mandarin-only and Joint, each with seeds 31/42/200**, using the audited Delaware/Chou LoRA recipes and the former CL English-base recipe for Joint. See [the complete recipes and commands](docs/speech_paper_lora_baselines.md). This is a separate campaign on unchanged TAUKADIAL v4 inputs; prior test access and data differences are recorded. The new strict scope API switches only existing encoder LoRA, decoder LoRA, both, or fusion/classifier tensors while preserving the source adapter layout.
 
 **Execution update:** the user requested completing the six single-language fits and their tests while auditing input/model parity; Joint is deferred. The private `SOURCE_ONLY.json` marker blocks the full nine-job queue and Joint admission. Audit controls and proposed compatibility settings do not alter the existing experiment recipes.
