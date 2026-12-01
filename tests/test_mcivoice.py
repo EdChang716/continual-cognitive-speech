@@ -324,3 +324,104 @@ def test_default_padding_equals_explicit_masked_policy_with_identical_weights():
 def test_invalid_padding_policy_fails_explicitly(policy):
     with pytest.raises(ValueError, match='padding_policy'):
         build_model(mcivoice_config(padding_policy=policy), 2)
+
+
+def _pinned_caf_head_reference(model, batch):
+    """Captured MCIVoice 80c2bfa source arithmetic, independent of port helpers.
+
+    models/fusion.py::_mix_top_layers, _attentive_stats, and cross_attention
+    forward; source SHA256 6f1f4dcf13a53aa6cad232f86f52c1b68b695eb5f082ca3eef4fc7d7f9920f93.
+    The shared backbone avoids conflating its backend/cache choice with head
+    arithmetic. The private audit separately executes the actual old class
+    and PEFT adapters against the native port on mapped identical weights.
+    """
+    outputs = model.encoder(input_features=batch['input_features'],
+                            decoder_input_ids=batch['decoder_input_ids'],
+                            output_hidden_states=True, use_cache=False, return_dict=True)
+    head = model.classifier
+
+    def mix(hidden_states, use_layers, layer_weights):
+        top = hidden_states[-use_layers:]
+        hs = torch.stack(top, dim=0)
+        w = torch.softmax(layer_weights, dim=0).view(use_layers, 1, 1, 1)
+        return (w * hs).sum(dim=0)
+
+    def stats(H, W, v):
+        scores = v(torch.tanh(W(H))).squeeze(-1)
+        attn = torch.softmax(scores, dim=-1).unsqueeze(-1)
+        mu = (attn * H).sum(dim=1)
+        var = (attn * (H - mu.unsqueeze(1)) ** 2).sum(dim=1)
+        return torch.cat([mu, torch.sqrt(var + 1e-5)], dim=-1)
+
+    enc_H = mix(outputs.encoder_hidden_states, len(head.enc_layer_weights), head.enc_layer_weights)
+    dec_H = mix(outputs.decoder_hidden_states, len(head.dec_layer_weights), head.dec_layer_weights)
+    enc_vec = stats(enc_H, head.W_enc, head.v_enc)[:, :enc_H.shape[-1]]
+    dec_vec = stats(dec_H, head.W_dec, head.v_dec)[:, :dec_H.shape[-1]]
+    enc_token, dec_token = enc_vec.unsqueeze(1), dec_vec.unsqueeze(1)
+    enc_enriched, _ = head.cross_attn_enc_to_dec(enc_token, dec_token, dec_token)
+    dec_enriched, _ = head.cross_attn_dec_to_enc(dec_token, enc_token, enc_token)
+    return head.cross_fusion_head(torch.cat([enc_enriched.squeeze(1), dec_enriched.squeeze(1)], dim=-1))
+
+
+@pytest.mark.parametrize('training,checkpointing', [(False, False), (True, False), (True, True)])
+def test_opt_in_legacy_head_matches_pinned_arithmetic_and_gradients_exactly(training, checkpointing):
+    config = mcivoice_config(padding_policy='legacy_unmasked', head_numerics='legacy',
+                            dropout=.1, enc_use_layers=10, dec_use_layers=10,
+                            gradient_checkpointing=checkpointing)
+    config['random_config'].update(encoder_layers=12, decoder_layers=12)
+    torch.manual_seed(31)
+    model = build_model(config, 2)
+    configure_updates(model, {'policy': 'lora_classifier', 'scope': 'both', 'placement': 'late',
+                              'num_layers': 2, 'rank': 4, 'alpha': 8, 'dropout': .05})
+    with torch.no_grad():
+        model.classifier.enc_layer_weights.copy_(torch.linspace(-.6, .3, 10))
+        model.classifier.dec_layer_weights.copy_(torch.linspace(.4, -.2, 10))
+        for name, parameter in model.named_parameters():
+            if 'lora_B' in name:
+                parameter.normal_(std=.03)
+    model.train(training)
+    reference = deepcopy(model)
+    batch = inputs()
+    batch['decoder_input_ids'][0, 3:] = 2
+    torch.manual_seed(117)
+    actual = model(batch)
+    torch.manual_seed(117)
+    expected = _pinned_caf_head_reference(reference, batch)
+    assert torch.equal(actual, expected)
+    labels = torch.tensor([0, 1])
+    torch.nn.functional.cross_entropy(actual, labels).backward()
+    torch.nn.functional.cross_entropy(expected, labels).backward()
+    counterparts = dict(reference.named_parameters())
+    for name, parameter in model.named_parameters():
+        other = counterparts[name]
+        if parameter.grad is None or other.grad is None:
+            assert parameter.grad is None and other.grad is None
+        else:
+            assert torch.equal(parameter.grad, other.grad), name
+    assert model.metadata()['head_numerics'] == 'legacy'
+
+
+def test_head_numerics_state_compatibility_and_default_behavior():
+    config = mcivoice_config(padding_policy='legacy_unmasked')
+    default = build_model(config, 2).eval()
+    explicit = build_model({**config, 'head_numerics': 'current'}, 2).eval()
+    legacy = build_model({**config, 'head_numerics': 'legacy'}, 2).eval()
+    explicit.load_state_dict(default.state_dict(), strict=True)
+    legacy.load_state_dict(default.state_dict(), strict=True)
+    default.load_state_dict(legacy.state_dict(), strict=True)
+    assert set(default.state_dict()) == set(legacy.state_dict())
+    with torch.no_grad():
+        assert torch.equal(default(inputs()), explicit(inputs()))
+    assert default.metadata()['head_numerics'] == explicit.metadata()['head_numerics'] == 'current'
+    assert default.model_config.get('head_numerics') is None
+
+
+@pytest.mark.parametrize('mode', ['automatic', None, True])
+def test_invalid_head_numerics_fails_explicitly(mode):
+    with pytest.raises(ValueError, match='head_numerics'):
+        build_model(mcivoice_config(head_numerics=mode), 2)
+
+
+def test_legacy_head_numerics_cannot_silently_disable_masked_pooling():
+    with pytest.raises(ValueError, match='requires padding_policy=legacy_unmasked'):
+        build_model(mcivoice_config(head_numerics='legacy'), 2)

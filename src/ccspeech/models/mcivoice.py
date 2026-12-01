@@ -4,6 +4,8 @@ Adapted from MCIVoice_multilingual models/fusion.py. CAF attends between one
 pooled token per stream; it does not learn frame-to-word alignment. This port
 masks pooling and decoder padding by default. ``legacy_unmasked`` explicitly
 restores the reference implementation's padding behavior for recipe comparisons.
+``head_numerics=legacy`` additionally retains its original reduction order and
+mean/std pooling computation, including the unused standard-deviation half.
 """
 from __future__ import annotations
 
@@ -39,8 +41,12 @@ class CAFFusionHead(nn.Module):
     """Learned layer mixtures, masked attentive means, pooled CAF and MLP."""
 
     def __init__(self, dimension: int, classes: int, enc_layers: int, dec_layers: int,
-                 heads: int, hidden: int, dropout: float, *, legacy_attention: bool = False):
+                 heads: int, hidden: int, dropout: float, *, legacy_attention: bool = False,
+                 head_numerics: str = 'current'):
         super().__init__()
+        if head_numerics not in ('current', 'legacy'):
+            raise ValueError('head_numerics must be current or legacy')
+        self.head_numerics = head_numerics
         self.need_attention_weights = legacy_attention
         self.enc_layer_weights = nn.Parameter(torch.zeros(enc_layers))
         self.dec_layer_weights = nn.Parameter(torch.zeros(dec_layers))
@@ -53,15 +59,29 @@ class CAFFusionHead(nn.Module):
         self.cross_fusion_head = nn.Sequential(nn.Linear(2 * dimension, hidden), nn.GELU(),
                                                nn.Dropout(dropout), nn.Linear(hidden, classes))
 
-    @staticmethod
-    def _mix(states: tuple[Tensor, ...], weights: Tensor) -> Tensor:
+    def _mix(self, states: tuple[Tensor, ...], weights: Tensor) -> Tensor:
+        if self.head_numerics == 'legacy':
+            # MCIVoice 80c2bfa models/fusion.py::_mix_top_layers. Retain its
+            # stacked reduction rather than an algebraically equivalent sum.
+            stacked = torch.stack(states[-len(weights):], dim=0)
+            factors = torch.softmax(weights, dim=0).view(len(weights), 1, 1, 1)
+            return (factors * stacked).sum(dim=0)
         # Match the original CAF's last-K hidden-layer mixture, without stacking
         # an additional K x batch x frames x dimension activation tensor.
         return sum(weight * state for weight, state in
                    zip(weights.softmax(0).unbind(), states[-len(weights):]))
 
-    @staticmethod
-    def _pool(hidden: Tensor, mask: Tensor, projection: nn.Module, score: nn.Module) -> Tensor:
+    def _pool(self, hidden: Tensor, mask: Tensor, projection: nn.Module, score: nn.Module) -> Tensor:
+        if self.head_numerics == 'legacy':
+            # Preserve the original mean+std calculation and sliced layout.
+            # Although CAF discards std, simplifying this graph changes some
+            # floating-point gradients and subsequent Adam updates.
+            scores = score(torch.tanh(projection(hidden))).squeeze(-1)
+            attention = torch.softmax(scores, dim=-1).unsqueeze(-1)
+            mean = (attention * hidden).sum(dim=1)
+            variance = (attention * (hidden - mean.unsqueeze(1)) ** 2).sum(dim=1)
+            statistics = torch.cat([mean, torch.sqrt(variance + 1e-5)], dim=-1)
+            return statistics[:, :hidden.shape[-1]]
         logits = score(torch.tanh(projection(hidden))).squeeze(-1)
         weights = logits.masked_fill(~mask, float('-inf')).softmax(-1)
         return (weights.unsqueeze(-1) * hidden).sum(1)
@@ -93,6 +113,11 @@ class MCIVoiceClassifier(nn.Module):
         self.padding_policy = config.get('padding_policy', 'masked')
         if self.padding_policy not in ('masked', 'legacy_unmasked'):
             raise ValueError('MCIVoice padding_policy must be masked or legacy_unmasked')
+        self.head_numerics = config.get('head_numerics', 'current')
+        if self.head_numerics not in ('current', 'legacy'):
+            raise ValueError('MCIVoice head_numerics must be current or legacy')
+        if self.head_numerics == 'legacy' and self.padding_policy != 'legacy_unmasked':
+            raise ValueError('Legacy head_numerics requires padding_policy=legacy_unmasked')
         self.num_classes = num_classes
         self.feature_dim = 2 * backbone.config.d_model
         self.resolved_revision = getattr(backbone.config, '_commit_hash', None)
@@ -105,7 +130,8 @@ class MCIVoiceClassifier(nn.Module):
             raise ValueError('CAF heads must divide d_model and dropout must be in [0, 1)')
         self.classifier = CAFFusionHead(backbone.config.d_model, num_classes, enc_layers, dec_layers,
                                         heads, hidden, dropout,
-                                        legacy_attention=self.padding_policy == 'legacy_unmasked')
+                                        legacy_attention=self.padding_policy == 'legacy_unmasked',
+                                        head_numerics=self.head_numerics)
 
     def train(self, mode: bool = True) -> 'MCIVoiceClassifier':
         super().train(mode)
@@ -125,6 +151,7 @@ class MCIVoiceClassifier(nn.Module):
                 'requested_revision': self.model_config.get('revision'), 'resolved_revision': self.resolved_revision,
                 'fusion': 'CAF bidirectional attention between single pooled tokens; no token/frame alignment',
                 'padding_policy': self.padding_policy,
+                'head_numerics': self.head_numerics,
                 'caf_attention_need_weights': self.classifier.need_attention_weights,
                 'pooling': ('unmasked attentive mean over all positions; original CAF standard deviation is unused'
                             if legacy else 'masked attentive mean; original CAF standard deviation is unused'),

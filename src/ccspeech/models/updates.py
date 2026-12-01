@@ -18,12 +18,16 @@ FIXED_LORA_SCOPES = frozenset({"encoder", "decoder", "both", "fusion_classifier"
 class LoRALinear(nn.Module):
     """Frozen W plus alpha/r * B(A(dropout(x))), with zero-initialized B."""
 
-    def __init__(self, base: nn.Linear, rank: int, alpha: float, dropout: float):
+    def __init__(self, base: nn.Linear, rank: int, alpha: float, dropout: float,
+                 *, forward_order: str = "adapter_first"):
         super().__init__()
         if not isinstance(rank, int) or isinstance(rank, bool) or rank <= 0:
             raise ValueError("LoRA rank must be a positive integer")
         if not math.isfinite(alpha) or alpha <= 0 or not 0 <= dropout < 1:
             raise ValueError("Invalid LoRA alpha or dropout")
+        if forward_order not in ("adapter_first", "base_first"):
+            raise ValueError("LoRA forward_order must be adapter_first or base_first")
+        self.forward_order = forward_order
         self.base = base
         self.rank = rank
         self.alpha = float(alpha)
@@ -45,6 +49,13 @@ class LoRALinear(nn.Module):
         return self.base.bias
 
     def forward(self, inputs: Tensor) -> Tensor:
+        if self.forward_order == "base_first":
+            # PEFT Linear.forward evaluates this branch before the adapter.
+            # Preserve that graph order for strict legacy numerical audits.
+            result = self.base(inputs)
+            residual = torch.nn.functional.linear(self.dropout(inputs), self.lora_A)
+            residual = torch.nn.functional.linear(residual, self.lora_B)
+            return result + residual * self.scaling
         residual = torch.nn.functional.linear(self.dropout(inputs), self.lora_A)
         residual = torch.nn.functional.linear(residual, self.lora_B)
         return self.base(inputs) + residual * self.scaling
@@ -83,6 +94,9 @@ def configure_updates(model: Classifier, config: dict) -> dict:
     policy = config.get("policy", config.get("name", "full"))
     if policy not in POLICIES:
         raise ValueError(f"Unknown update policy: {policy}")
+    forward_order = config.get("forward_order", "adapter_first")
+    if forward_order not in ("adapter_first", "base_first"):
+        raise ValueError("LoRA forward_order must be adapter_first or base_first")
     model.requires_grad_(False)
     selected = []
     selected_by_scope = {}
@@ -138,11 +152,11 @@ def configure_updates(model: Classifier, config: dict) -> dict:
         for layer, relative, name, module in desired:
             if isinstance(module, LoRALinear):
                 if (module.rank != rank or module.alpha != alpha
-                        or module.dropout.p != dropout):
+                        or module.dropout.p != dropout or module.forward_order != forward_order):
                     raise ValueError("Existing adapter hyperparameters differ")
                 adapter = module
             else:
-                adapter = LoRALinear(module, rank, alpha, dropout)
+                adapter = LoRALinear(module, rank, alpha, dropout, forward_order=forward_order)
                 parent_name, _, leaf = relative.rpartition(".")
                 parent = layer.get_submodule(parent_name) if parent_name else layer
                 setattr(parent, leaf, adapter)
@@ -160,6 +174,7 @@ def configure_updates(model: Classifier, config: dict) -> dict:
         "selected_layers_by_scope": selected_by_scope,
         "scope": scope,
         "adapter_modules": adapted_names,
+        "forward_order": forward_order if adapted_names else None,
         "total_parameters": sum(parameter.numel() for parameter in model.parameters()),
         "trainable_parameters": trainable,
         "encoder_trainable_parameters": sum(parameter.numel() for parameter in groups["encoder"]),
@@ -215,6 +230,7 @@ def select_fixed_lora_scope(model: nn.Module, scope: str) -> dict:
         by_side[side].append(name)
         layout.append({"module": name, "side": side, "layer": int(index), "target": target,
                        "rank": adapter.rank, "alpha": adapter.alpha, "dropout": adapter.dropout.p,
+                       "forward_order": adapter.forward_order,
                        "in_features": adapter.in_features, "out_features": adapter.out_features})
     if not all(by_side.values()):
         raise ValueError("Fixed LoRA scopes require existing adapters on both encoder and decoder")

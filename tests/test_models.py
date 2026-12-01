@@ -104,6 +104,73 @@ def test_lora_idempotent_reapplication_and_invalid_layout():
         configure_updates(model, {**config, "placement": "early"})
 
 
+@pytest.mark.parametrize("training", [False, True])
+def test_base_first_lora_matches_captured_peft_forward_and_gradients(training):
+    """PEFT 0.15.2 Linear.forward, ordinary single-adapter non-DoRA branch."""
+    torch.manual_seed(31)
+    adapters = torch.nn.ModuleList([
+        LoRALinear(torch.nn.Linear(16, 16), 4, 8, .1, forward_order="base_first")
+        for _ in range(3)
+    ]).train(training)
+    with torch.no_grad():
+        for layer in adapters:
+            layer.lora_B.normal_(std=.1)
+    reference = deepcopy(adapters)
+    x = torch.randn(2, 5, 16, requires_grad=True)
+    y = x.detach().clone().requires_grad_(True)
+
+    def captured(layer, value):
+        result = layer.base(value)
+        result_dtype = result.dtype
+        value = value.to(layer.lora_A.dtype)
+        after_a = torch.nn.functional.linear(layer.dropout(value), layer.lora_A)
+        result = result + torch.nn.functional.linear(after_a, layer.lora_B) * layer.scaling
+        return result.to(result_dtype)
+
+    torch.manual_seed(117)
+    actual = adapters[2](adapters[0](x) + adapters[1](x))
+    torch.manual_seed(117)
+    expected = captured(reference[2], captured(reference[0], y) + captured(reference[1], y))
+    assert torch.equal(actual, expected)
+    actual.square().sum().backward()
+    expected.square().sum().backward()
+    assert torch.equal(x.grad, y.grad)
+    for parameter, counterpart in zip(adapters.parameters(), reference.parameters()):
+        if parameter.grad is None:
+            assert counterpart.grad is None
+        else:
+            assert torch.equal(parameter.grad, counterpart.grad)
+
+
+def test_lora_forward_order_metadata_validation_and_state_compatibility():
+    model = build_model(text_config(), 2)
+    default = deepcopy(model)
+    config = {"policy": "lora_classifier", "rank": 2, "dropout": 0.,
+              "placement": "late", "num_layers": 1}
+    default_report = configure_updates(default, config)
+    report = configure_updates(model, {**config, "forward_order": "base_first"})
+    assert default_report["forward_order"] == "adapter_first"
+    assert report["forward_order"] == "base_first"
+    assert report == configure_updates(model, {**config, "forward_order": "base_first"})
+    model.load_state_dict(default.state_dict(), strict=True)
+    default.load_state_dict(model.state_dict(), strict=True)
+    assert all(module.forward_order == "adapter_first" for module in default.modules()
+               if isinstance(module, LoRALinear))
+    with pytest.raises(ValueError, match="hyperparameters differ"):
+        configure_updates(model, config)
+
+
+@pytest.mark.parametrize("order", ["unknown", None, True])
+def test_invalid_lora_forward_order_rejected_before_model_mutation(order):
+    model = build_model(text_config(), 2)
+    before = [p.requires_grad for p in model.parameters()]
+    with pytest.raises(ValueError, match="forward_order"):
+        configure_updates(model, {"policy": "lora_classifier", "forward_order": order})
+    assert before == [p.requires_grad for p in model.parameters()]
+    with pytest.raises(ValueError, match="forward_order"):
+        LoRALinear(torch.nn.Linear(2, 2), 1, 2, 0., forward_order=order)
+
+
 @pytest.mark.parametrize("modality", ["text", "audio"])
 def test_frozen_input_gradient_checkpointing_retains_lora_gradients(modality):
     config = text_config(gradient_checkpointing=True) if modality == "text" else audio_config(gradient_checkpointing=True)

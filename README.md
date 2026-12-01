@@ -12,6 +12,8 @@ The current project focuses on **English ↔ Mandarin normal cognition / mild co
 
 The December 1 follow-up runs **English-only, Mandarin-only and Joint, each with seeds 31/42/200**, using the audited Delaware/Chou LoRA recipes and the former CL English-base recipe for Joint. See [the complete recipes and commands](docs/speech_paper_lora_baselines.md). This is a separate campaign on unchanged TAUKADIAL v4 inputs; prior test access and data differences are recorded. The new strict scope API switches only existing encoder LoRA, decoder LoRA, both, or fusion/classifier tensors while preserving the source adapter layout.
 
+**Execution update:** the user requested completing the six single-language fits and their tests while auditing input/model parity; Joint is deferred. The private `SOURCE_ONLY.json` marker blocks the full nine-job queue and Joint admission. Audit controls and proposed compatibility settings do not alter the existing experiment recipes.
+
 The earlier r4 core completed 33 training runs and the nine single/joint checkpoints were evaluated on test at the user's request. Its results, archives and test-access gate remain intact. Start the LoRA follow-up in its new campaign directory; do not resume training inside that test-opened r4 root.
 
 ## Earlier campaign: Vast.ai v2

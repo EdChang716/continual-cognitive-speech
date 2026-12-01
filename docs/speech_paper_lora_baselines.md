@@ -64,3 +64,11 @@ Base training updates both existing LoRA streams plus the added CAF layers. Afte
 | `fusion_classifier` | Both cross-attention projection modules and the final MLP only |
 
 All other tensors, including original Whisper weights, layer mixtures and attentive pooling, are frozen during these ablations. The API records the exact trainable names and unchanged adapter-layout hash, and clears stale gradients. These are trainability switches, not reinjection of new adapters. Both domain orders and all three seeds remain required for a future CL comparison; this baseline-only runner does not automatically launch those branches or combine incompatible source layouts.
+
+## Reference-execution controls
+
+An input/model parity audit provides two opt-ins: `model.head_numerics: legacy` and `updates.forward_order: base_first`. They preserve the reference's stacked layer reduction, attentive mean/std graph and sliced layout, and base-before-adapter computation order. Legacy head numerics require `padding_policy: legacy_unmasked`. Existing defaults remain `current` and `adapter_first`, and the committed baseline recipes have not been switched.
+
+These options preserve state-dictionary keys/shapes. Controlled tests execute the actual pinned reference model with identical input tensors and mapped weights; this is distinct from reproducing its initialization or fitted results. Whole-training equivalence also requires matching the reference's initialization sequence, Torch DataLoader batch order, dropout RNG state, input text/audio, population, and runtime. An audio filename or common source dataset does not establish those conditions.
+
+`AUDIT_HOLD.json` beside a campaign blocks new training and final-test admission. The later user choice permits source-only experiments during the audit: `SOURCE_ONLY.json` blocks Joint and the full queue while the six single-language fits/tests finish. Neither marker changes a scientific configuration or deletes a checkpoint.
