@@ -38,3 +38,18 @@ The memorization gate requires accuracy at least .95 and both class F1 scores at
 If the original full-data recipe fails, a separately declared update-budget control may test a constant initial LR for ten epochs. It starts from the same initialization and preserves the data, objective and batch-order rule. It changes the optimization budget and stopping schedule, so it must not be described as the unchanged paper recipe. No diagnostic automatically launches extra seeds or updates the frozen campaign.
 
 Private audit helpers, the predeclared decision plan, per-epoch controls and numerical reports live under `runs/seed31_diagnostics_20261201/`. Back up each completed condition to the existing restricted Results Drive and verify its files before removing any local payload.
+
+## Completed findings (2026-12-01)
+
+The capacity check reached 16/16 correct predictions at update 40, with both class F1 scores equal to 1.0. The original initial-LR condition remained single-class after 40 updates. Eight actual Whisper-medium reference/native updates matched logits, loss, gradients and updated parameters bitwise, including nonzero-adapter updates.
+
+| Full English seed-31 condition | Selected epoch | TRAIN window macro-F1 | Validation participant macro-F1 | Validation AUROC |
+|---|---:|---:|---:|---:|
+| Original schedule, legacy initialization/order | 5 | .3871 | .4000 | .7188 |
+| Constant initial LR for ten epochs | 9 | .7781 | .4958 | .5313 |
+
+The first two epochs of both controls match exactly. The longer-budget fit improves training discrimination but does not establish validation improvement: validation participant macro-F1 is .5556 at epoch 8, .4958 at the selected epoch 9 and .3333 at epoch 10. The original validation-segment checkpoint rule was retained; the epoch was not changed after inspecting participant metrics.
+
+The complete-data readiness gate **did not pass**. No additional seeds were trained. A predeclared CAF-LR-only intervention was skipped because TRAIN fitting had already reached its threshold. Prepared replication helpers were not executed. These findings support insufficient optimization under the original schedule and a remaining generalization problem; they do not isolate transcript quality as the cause.
+
+All diagnostic checkpoints and results were backed up and verified in the private Results Drive under `continual-cognitive-speech/diagnostics/seed31_20261201/`. Diagnostic models were not evaluated on test. A separate complete-official-test reassessment used only the six previously frozen source models: English still predicts MCI for all 20 participants in all three seeds. The original 39-person outputs remain preserved.
