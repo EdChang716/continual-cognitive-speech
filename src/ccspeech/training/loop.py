@@ -21,6 +21,7 @@ from ccspeech.methods.optim import TimescaleOptimizer
 from ccspeech.methods.smart_replay import AdaptiveSmartController, final_layer, flat_gradient
 from ccspeech.models import parameter_groups
 from ccspeech.training.config import canonical_hash, semantic_config
+from ccspeech.training.supervised_loss import SupervisedLoss, resolve_loss_metadata
 from ccspeech.training.state import (
     atomic_checkpoint, portable_memory_state, read_checkpoint, rebind_memory,
     restore_rng, rng_state,
@@ -102,6 +103,10 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
     so they never consume model/dropout RNG. ``training.lr_schedule`` (StepLR
     per epoch), ``training.early_stopping`` (minimum epochs + patience on the
     validation selection score) and ``training.clip_scope`` are active fields.
+    ``training.loss`` resolves supervised objectives from TRAIN records only;
+    non-default objectives currently require ``method="sequential"``.
+    ``training.checkpoint_tie_break="latest"`` saves tied best scores without
+    resetting strict-improvement early-stopping patience (default: ``first``).
     ``on_checkpoint(event, info)`` runs after each quiescent epoch-boundary and
     completion save of ``last.pt`` (and the associated ``best.pt``).
     """
@@ -118,6 +123,14 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
     if any(record.get("split") != "train" or record.get("label") is None for record in records):
         raise ValueError("Only labeled training records may enter a training stage")
     training = config["training"]
+    num_classes = getattr(model, "num_classes", None)
+    if num_classes is None:
+        num_classes = getattr(getattr(model, "classifier", None), "out_features", None)
+    supervised = SupervisedLoss(resolve_loss_metadata(training.get("loss"), records,
+                                                      num_classes=num_classes))
+    if method != "sequential" and not supervised.is_legacy_cross_entropy:
+        raise ValueError("Configured focal/weighted losses currently support sequential stages only")
+    loss_metadata = supervised.metadata
     memory_config = config.get("memory", {})
     runtime = config.get("runtime", {})
     batch_size = training["batch_size"]
@@ -153,6 +166,9 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
     schedule = training.get("lr_schedule")
     scheduled_lr_factor(schedule, 0)
     stopping = _early_stopping(training.get("early_stopping"))
+    tie_break = training.get("checkpoint_tie_break", "first")
+    if tie_break not in {"first", "latest"}:
+        raise ValueError("checkpoint_tie_break must be first or latest")
     extra_memories = list(admission_memories or [])
     if any(extra is memory for extra in extra_memories):
         raise ValueError("Admission memories must be distinct from the replay memory")
@@ -173,6 +189,7 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
     if use_bfloat16 and not torch.cuda.is_bf16_supported():
         raise ValueError("The selected CUDA device does not support bfloat16")
     model.to(device)
+    supervised.to(device)
     if retrieval_model is model:
         raise ValueError("Retrieval must use a separate fixed encoder")
     if (memory.capacity or any(extra.capacity for extra in extra_memories)) and retrieval_model is None:
@@ -201,6 +218,7 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
     epoch = batch_cursor = stream_position = 0
     best_score = None
     best_epoch = None
+    last_improvement_epoch = None
     early_stopped = False
     last_validation = None
     last_validation_signature = None
@@ -222,6 +240,10 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
         if (checkpoint.get("kind") != "training_stage" or checkpoint.get("config_hash") != config_hash
                 or checkpoint.get("training_fingerprint") != fingerprint):
             raise ValueError("Checkpoint stage, data stream, or scientific configuration differs")
+        saved_loss = checkpoint.get("supervised_loss")
+        if ((saved_loss is not None and saved_loss != loss_metadata)
+                or (saved_loss is None and not supervised.is_legacy_cross_entropy)):
+            raise ValueError("Checkpoint resolved supervised loss differs")
         model.load_state_dict(checkpoint["model_state"], strict=True)
         optimizer.load_state_dict(checkpoint["optimizer_state"])
         memory.load_state_dict(checkpoint["memory_state"])
@@ -239,6 +261,7 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
         stopped_early = checkpoint.get("stopped_early", False)
         early_stopped = checkpoint.get("early_stopped", False)
         best_epoch = checkpoint.get("best_epoch")
+        last_improvement_epoch = checkpoint.get("last_improvement_epoch", best_epoch)
         stream_position = checkpoint.get("stream_position", 0)
         saved_extra = checkpoint.get("admission_memory_states", [])
         if len(saved_extra) != len(extra_memories):
@@ -254,6 +277,7 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
             raise ValueError("Resume requires the associated best.pt checkpoint")
     elif last_path.exists() or best_path.exists():
         raise FileExistsError("Stage checkpoints already exist; resume explicitly or choose another output directory")
+    stats["supervised_loss"] = loss_metadata
     started = time.perf_counter()
     elapsed_before = stats["elapsed_seconds"]
 
@@ -312,11 +336,13 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
                 "memory_state": portable_memory_state(memory), "rng_state": rng_state(),
                 "epoch": epoch, "batch_cursor": batch_cursor, "admitted_ids": sorted(admitted),
                 "training_stats": stats, "best_score": best_score,
+                "supervised_loss": loss_metadata,
                 "selection_score": current_validation["selection_score"] if current_validation else None,
                 "validation": current_validation, "last_validation": last_validation,
                 "last_validation_signature": last_validation_signature,
                 "completed": finished, "stopped_early": stopped_early,
                 "early_stopped": early_stopped, "best_epoch": best_epoch,
+                "last_improvement_epoch": last_improvement_epoch, "checkpoint_tie_break": tie_break,
                 "stream_position": stream_position,
                 "admission_memory_states": [portable_memory_state(extra) for extra in extra_memories],
                 "smart_controller": controller.state_dict() if controller is not None else None}
@@ -327,7 +353,7 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
         return result
 
     def validate():
-        nonlocal best_score, best_epoch, last_validation, last_validation_signature
+        nonlocal best_score, best_epoch, last_improvement_epoch, last_validation, last_validation_signature
         current_signature = signature()
         if last_validation_signature == current_signature:
             return
@@ -341,8 +367,11 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
             raise FloatingPointError("Validation selection_score must be finite")
         last_validation = dict(result, selection_score=score)
         last_validation_signature = current_signature
-        if best_score is None or score > best_score:
+        improved = best_score is None or score > best_score
+        if improved:
             best_score = score
+            last_improvement_epoch = epoch + 1 if stats["current_batches"] else 0
+        if improved or (tie_break == "latest" and score == best_score):
             best_epoch = epoch + 1 if stats["current_batches"] else 0
             atomic_checkpoint(best_path, snapshot(resumable=False))
 
@@ -483,7 +512,7 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
                 inputs, labels = batch(current_records)
                 with autocast():
                     logits = model(inputs)
-                    current_loss = F.cross_entropy(logits, labels)
+                    current_loss = supervised(logits, labels)
                 historical_logits = logits.detach().float().cpu()
                 current_value = backward(current_loss)
                 objective_value = current_value
@@ -558,7 +587,7 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
             epoch += 1
             batch_cursor = stream_position = 0
             if (stopping is not None and epoch >= stopping["min_epochs"]
-                    and epoch - (best_epoch or 0) >= stopping["patience"]):
+                    and epoch - (last_improvement_epoch or 0) >= stopping["patience"]):
                 early_stopped = True
             atomic_checkpoint(last_path, snapshot())
             hook("epoch_end")
@@ -576,7 +605,9 @@ def train_stage(model, retrieval_model, collator, train_records, memory,
     stats["checkpoint_disk_bytes"] = {"best": best_path.stat().st_size, "last": last_path.stat().st_size}
     return {"best_checkpoint": str(best_path), "last_checkpoint": str(last_path),
             "best_score": best_score, "training_stats": stats,
+            "supervised_loss": loss_metadata,
             "stopped_early": stopped_early, "completed": completed,
             "early_stopped": early_stopped, "best_epoch": best_epoch, "epochs_completed": epoch,
+            "last_improvement_epoch": last_improvement_epoch, "checkpoint_tie_break": tie_break,
             "smart_controller": controller.state_dict() if controller is not None else None,
             "live_state": "last", "validation": last_validation}

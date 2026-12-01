@@ -10,7 +10,7 @@ The project's audio-verified source crosswalk maps **TAUKADIAL English to Delawa
 
 Archive: `/Users/edward/Downloads/MCIVoice_five_seeds.zip`, internal completion/config timestamps 2026-10-23. SHA-256: `734ac6725f21088a01ba202e38b4fb20978579d5d5ffdbb02c30e561a4f23b25`.
 
-These artifacts explicitly use **full fine-tuning (`lora_enable: false`)**. LoRA fields remain in their YAML but are inactive. They are later than the locally recovered June/July LoRA recipes; chronology alone does not prove which version the user finalized for the paper.
+These artifacts disable LoRA (`lora_enable: false`), but that does **not** mean all Whisper parameters were trained. The pinned reference freezes Whisper and directly updates only the last N encoder/decoder blocks: N=6 for Chou and N=10 for Delaware. The `lora_top_n_*` fields also control this direct-FT branch and remain active. The manuscript likewise describes top-layer direct fine-tuning. The archive's exact execution commit is not established. These recipes differ from r4's all-parameter `updates.policy=full`.
 
 | Field | Chou | Delaware |
 |---|---|---|
@@ -134,8 +134,12 @@ The historical canonical nine-seed set is 31, 1, 42, 248, 200, 123, 7, 314, 999.
 
 The other chat confirmed the tables above from code and records. Its source is Stage 0 English, Stage 1 Ivanova, Stage 2 Chou; there is no verified artifact literally named a bilingual TAUKADIAL “Stage 1 joint best.” We use the explicitly identified **CAF_joint_top2 architecture lineage**, not an old joint checkpoint. The original joint script uses unweighted focal loss, whereas canonical CL Stage 0 uses weighted CE; do not conflate them. The original script's last file-changing commit is `ca1d8a0eb4940423352c054c3ad767e68b1aa4df`, not proof of every old run's execution commit.
 
-The chat also inspected the current WhisperCARE v4 supplementary manuscript: its Table S6 says Whisper-DRF with LoRA and gives the later Chou r32/alpha64/top6 focal recipe. Thus neither the October full-FT ZIP nor the June LoRA ZIP alone is certified as the complete final-paper result source. A final manuscript→predictions→resolved-config→execution-commit chain remains unverified. The October full-FT artifacts are still useful documented full-FT priors; their role is explicitly limited.
+The current WhisperCARE v4 supplementary manuscript's **Table S7** specifies Whisper-DRF with LoRA, including the Chou r32/alpha64/top6 focal recipe. Table S6 concerns a different architecture. Matching recipe fields do not establish the complete final manuscript→predictions→resolved-config→execution-commit chain. The October direct top-layer FT artifacts remain useful documented priors, not evidence of all-Whisper fine-tuning.
 
 After this distinction was presented, the user explicitly selected **“A 維持完整 fine-tuning，舊參數只作參考，B 再比較 LoRA.”** The v2 plan therefore freezes full-FT in A and places LoRA in B. It uses one common binary mixture-6 CAF architecture and CE objective; inherited cohort LR/WD/schedules and method coefficients are references, not claims to reproduce the exact source-paper optima. The user subsequently removed the proposed joint LR calibration and requested direct reuse of the English-base parameters. Revision2 fixes joint LR1e-4, AdamW WD.01, batch2, StepLR2/.1, max10/min5/patience3 for all three seeds. The historical base used LoRA and weighted CE; the new full-FT/common-CE setting is explicitly a transfer, not exact reproduction. No new test results or seed rankings inform this choice.
 
 The completed check found no verified MbPA++ winner in the other campaign. The new MbPA++ baseline must use a declared paper-based speech adaptation. None of this documentation certifies completed new experiments.
+
+## December 1 diagnostic baseline rerun
+
+The user subsequently requested the paper's single-cohort LoRA recipes and the canonical English-base LoRA recipe for joint training. These are a separate [paper-recipe baseline campaign](speech_paper_lora_baselines.md), with unchanged TAUKADIAL v4 inputs and official labels. The earlier r4 campaign's tests were explicitly opened at the user's request; its ledger and test-access gate stay intact. The new campaign records prior test exposure and does not claim an untouched replication test. Scope switching now means selecting existing adapters to train, with all other parameters frozen; it does not mean inserting new adapters at a different location.

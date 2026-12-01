@@ -263,7 +263,7 @@ def _final_test(campaign: Campaign, job: dict) -> dict:
     source = campaign.source_artifacts(job) if job["kind"] == "target" else None
     campaign.lock_final_test()
     output = directory / "test"
-    config = engine_config(campaign.protocol, job)
+    config = campaign.engine_config(job)
     test = load_split(config, "test", allow_test_labels=True)
     train, validation = load_split(config, "train"), load_split(config, "validation")
     audit_split_separation(train, test, True)
@@ -272,6 +272,7 @@ def _final_test(campaign: Campaign, job: dict) -> dict:
     model, retrieval, collator = campaign._build(config)
     reports = {}
     if job["kind"] in {"source", "joint"}:
+        configure_updates(model, config["updates"])
         model.load_state_dict(read_checkpoint(best)["model_state"], strict=True)
         reports["final_direct"] = campaign._evaluate(model, None, collator, test, ReservoirMemory(0, job["seed"]), config,
                                                      "direct", output / "final_direct.json", output / "final_direct",

@@ -206,3 +206,121 @@ def test_invalid_layer_depth_and_modality_fail_explicitly():
         build_model(mcivoice_config(enc_use_layers=10), 2)
     with pytest.raises(ValueError, match='modality'):
         build_model(mcivoice_config(modality='text'), 2)
+
+
+def _legacy_caf_reference(model, batch):
+    """Reference CAF equations, independent of the port's mix/pool helpers.
+
+    MCIVoice 80c2bfa models/fusion.py and CL 62fa211 model/fusion.py both
+    omit Whisper padding masks and pool all positions before singleton CAF.
+    """
+    outputs = model.encoder(input_features=batch['input_features'],
+                            decoder_input_ids=batch['decoder_input_ids'],
+                            output_hidden_states=True, return_dict=True)
+    head = model.classifier
+
+    def pooled(states, weights, projection, score):
+        stacked = torch.stack(states[-len(weights):], dim=0)
+        mixed = (weights.softmax(0).view(-1, 1, 1, 1) * stacked).sum(0)
+        attention = score(torch.tanh(projection(mixed))).softmax(dim=1)
+        mean = (attention * mixed).sum(1)
+        # Legacy computes mean + std, but CAF only uses the mean half.
+        variance = (attention * (mixed - mean.unsqueeze(1)).square()).sum(1)
+        statistics = torch.cat((mean, (variance + 1e-5).sqrt()), dim=-1)
+        return statistics[:, :mixed.shape[-1]].unsqueeze(1)
+
+    audio = pooled(outputs.encoder_hidden_states, head.enc_layer_weights, head.W_enc, head.v_enc)
+    text = pooled(outputs.decoder_hidden_states, head.dec_layer_weights, head.W_dec, head.v_dec)
+    audio_fused, _ = head.cross_attn_enc_to_dec(audio, text, text)
+    text_fused, _ = head.cross_attn_dec_to_enc(text, audio, audio)
+    return head.cross_fusion_head(torch.cat((audio_fused[:, 0], text_fused[:, 0]), dim=-1))
+
+
+@pytest.mark.parametrize('use_lora', [False, True])
+@pytest.mark.parametrize('dropout', [0.0, 0.1])
+def test_legacy_padding_matches_reference_logits_and_gradients(use_lora, dropout):
+    torch.manual_seed(91)
+    model = build_model(mcivoice_config(padding_policy='legacy_unmasked', dropout=dropout), 2)
+    if use_lora:
+        configure_updates(model, {'policy': 'lora_classifier', 'scope': 'both',
+                                 'placement': 'late', 'num_layers': 1,
+                                 'rank': 2, 'alpha': 4, 'dropout': 0.0})
+    with torch.no_grad():
+        model.classifier.enc_layer_weights.copy_(torch.tensor([-.6, .3]))
+        model.classifier.dec_layer_weights.copy_(torch.tensor([.4, -.2]))
+        for name, parameter in model.named_parameters():
+            if 'lora_B' in name:
+                parameter.normal_(std=.03)
+    model.train(dropout > 0)
+    reference = deepcopy(model)
+    batch = inputs()
+    batch['decoder_input_ids'][0, 3:] = 2  # Actual legacy padding uses EOS.
+    calls = []
+    hook = model.encoder.register_forward_pre_hook(
+        lambda _module, _args, kwargs: calls.append(set(kwargs)), with_kwargs=True)
+    torch.manual_seed(119)
+    actual = model(batch)
+    hook.remove()
+    assert 'attention_mask' not in calls[0] and 'decoder_attention_mask' not in calls[0]
+    assert model.classifier.need_attention_weights is True
+    torch.manual_seed(119)
+    expected = _legacy_caf_reference(reference, batch)
+    torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-7)
+    actual.square().sum().backward()
+    expected.square().sum().backward()
+    reference_parameters = dict(reference.named_parameters())
+    checked = 0
+    for name, parameter in model.named_parameters():
+        other = reference_parameters[name]
+        assert (parameter.grad is None) == (other.grad is None)
+        if parameter.grad is not None:
+            torch.testing.assert_close(parameter.grad, other.grad, rtol=1e-4, atol=2e-7)
+            checked += 1
+    assert checked > 20
+
+
+def test_legacy_pooling_and_retrieval_include_padding_and_report_policy():
+    torch.manual_seed(91)
+    model = build_model(mcivoice_config(padding_policy='legacy_unmasked'), 2).eval()
+    batch = inputs()
+    batch['decoder_input_ids'][0, 3:] = 2
+    full_masks = {**batch, 'attention_mask': torch.ones_like(batch['attention_mask']),
+                  'decoder_attention_mask': torch.ones_like(batch['decoder_attention_mask'])}
+    short = {key: value[:1].clone() for key, value in batch.items()}
+    short['decoder_input_ids'] = short['decoder_input_ids'][:, :3]
+    short['decoder_attention_mask'] = short['decoder_attention_mask'][:, :3]
+    with torch.no_grad():
+        outputs = model.encoder(input_features=batch['input_features'],
+                                decoder_input_ids=batch['decoder_input_ids'], return_dict=True)
+        expected_features = torch.cat((outputs.encoder_last_hidden_state.mean(1),
+                                       outputs.last_hidden_state.mean(1)), dim=-1)
+        torch.testing.assert_close(model.encode(batch), expected_features)
+        for fn in (model, model.encode):
+            torch.testing.assert_close(fn(batch), fn(full_masks), rtol=0, atol=0)
+            # Preserve the historical batch-padding dependence deliberately.
+            assert (fn(batch)[:1] - fn(short)).abs().max() > 1e-8
+    metadata = model.metadata()
+    assert metadata['padding_policy'] == 'legacy_unmasked'
+    assert 'include padding' in metadata['masking']
+    assert 'unmasked' in metadata['pooling'] and 'unmasked' in metadata['retrieval_features']
+
+
+def test_default_padding_equals_explicit_masked_policy_with_identical_weights():
+    torch.manual_seed(91)
+    default = build_model(mcivoice_config(), 2).eval()
+    explicit = build_model(mcivoice_config(padding_policy='masked'), 2).eval()
+    explicit.load_state_dict(default.state_dict(), strict=True)
+    batch = inputs()
+    with torch.no_grad():
+        torch.testing.assert_close(default(batch), explicit(batch), rtol=0, atol=0)
+        torch.testing.assert_close(default.encode(batch), explicit.encode(batch), rtol=0, atol=0)
+    assert default.padding_policy == 'masked'
+    assert default.metadata()['padding_policy'] == 'masked'
+    assert default.classifier.need_attention_weights is False
+    assert default.model_config.get('padding_policy') is None
+
+
+@pytest.mark.parametrize('policy', ['automatic', None, True])
+def test_invalid_padding_policy_fails_explicitly(policy):
+    with pytest.raises(ValueError, match='padding_policy'):
+        build_model(mcivoice_config(padding_policy=policy), 2)

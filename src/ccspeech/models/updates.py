@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import math
+import hashlib
+import json
 from collections.abc import Iterable
 
 import torch
@@ -10,6 +12,7 @@ from torch import Tensor, nn
 from .backbones import Classifier
 
 POLICIES = {"full", "classifier_only", "encoder_lora_only", "lora_classifier"}
+FIXED_LORA_SCOPES = frozenset({"encoder", "decoder", "both", "fusion_classifier"})
 
 
 class LoRALinear(nn.Module):
@@ -169,4 +172,107 @@ def parameter_groups(model: Classifier) -> dict[str, list[nn.Parameter]]:
     return {
         "encoder": [parameter for parameter in model.encoder.parameters() if parameter.requires_grad],
         "head": [parameter for parameter in model.classifier.parameters() if parameter.requires_grad],
+    }
+
+
+def select_fixed_lora_scope(model: nn.Module, scope: str) -> dict:
+    """Select adaptation parameters on an already injected, two-sided CAF model.
+
+    ``encoder``, ``decoder`` and ``both`` train only existing LoRA A/B tensors
+    on the named Whisper side(s). ``fusion_classifier`` trains exactly the two
+    pooled-token cross-attention modules and ``cross_fusion_head``. Every scope
+    freezes original Whisper weights, layer-mixture weights and attentive
+    pooling. This is deliberately narrower than legacy ``classifier_only`` or
+    ``lora_classifier``; neither legacy policy is changed by this API.
+
+    First build the baseline with ``configure_updates`` using
+    ``policy=lora_classifier, scope=both`` and its fixed adapter configuration;
+    that baseline may train both adapters and all added head components. Load
+    the matching checkpoint strictly before selecting one of these scopes.
+    This function never injects, replaces, resizes or reinitializes an adapter.
+
+    Validation happens before any mutation. A successful scope switch clears
+    all pending gradients, including stale gradients on newly frozen tensors.
+    Rebuild the optimizer from the newly trainable parameters and call
+    ``model.train()`` before training so frozen-module modes are refreshed.
+    """
+    if not isinstance(scope, str) or scope not in FIXED_LORA_SCOPES:
+        raise ValueError(f"Fixed LoRA scope must be one of {sorted(FIXED_LORA_SCOPES)}")
+    if getattr(model, "architecture", None) != "mcivoice_caf":
+        raise ValueError("Fixed LoRA scopes require an MCIVoice CAF model")
+
+    prefixes = {side: f"encoder.{side}.layers." for side in ("encoder", "decoder")}
+    adapters = {name: module for name, module in model.named_modules() if isinstance(module, LoRALinear)}
+    by_side = {side: [] for side in prefixes}
+    layout = []
+    for name, adapter in sorted(adapters.items()):
+        side = next((side for side, prefix in prefixes.items() if name.startswith(prefix)), None)
+        if side is None:
+            raise ValueError("Existing adapters must belong to Whisper encoder or decoder layers")
+        index, separator, target = name[len(prefixes[side]):].partition(".")
+        if not separator or not index.isdigit() or not target:
+            raise ValueError("Existing adapter has an invalid Whisper layer path")
+        by_side[side].append(name)
+        layout.append({"module": name, "side": side, "layer": int(index), "target": target,
+                       "rank": adapter.rank, "alpha": adapter.alpha, "dropout": adapter.dropout.p,
+                       "in_features": adapter.in_features, "out_features": adapter.out_features})
+    if not all(by_side.values()):
+        raise ValueError("Fixed LoRA scopes require existing adapters on both encoder and decoder")
+
+    fusion_names = ("classifier.cross_attn_enc_to_dec", "classifier.cross_attn_dec_to_enc",
+                    "classifier.cross_fusion_head")
+    fusion = {}
+    for name in fusion_names:
+        try:
+            module = model.get_submodule(name)
+        except (AttributeError, KeyError) as error:
+            raise ValueError(f"Required CAF fusion/classifier module is absent: {name}") from error
+        parameters = list(module.parameters())
+        if not parameters:
+            raise ValueError(f"Required CAF fusion/classifier module has no parameters: {name}")
+        fusion[name] = parameters
+
+    chosen_sides = ("encoder", "decoder") if scope == "both" else ((scope,) if scope in prefixes else ())
+    trainable_adapters = [name for side in chosen_sides for name in by_side[side]]
+    selected = [parameter for name in trainable_adapters
+                for parameter in (adapters[name].lora_A, adapters[name].lora_B)]
+    if scope == "fusion_classifier":
+        selected = [parameter for parameters in fusion.values() for parameter in parameters]
+    selected_ids = {id(parameter) for parameter in selected}
+    named = list(model.named_parameters())
+    trainable_names = sorted(name for name, parameter in named if id(parameter) in selected_ids)
+    # Reject cross-component aliases instead of silently making a supposedly
+    # frozen tensor trainable through another module's shared parameter.
+    allowed_names = ({f"{name}.{part}" for name in trainable_adapters for part in ("lora_A", "lora_B")}
+                     if scope != "fusion_classifier" else None)
+    for name, parameter in model.named_parameters(remove_duplicate=False):
+        allowed = (name in allowed_names if allowed_names is not None else
+                   any(name.startswith(prefix + ".") for prefix in fusion_names))
+        if (id(parameter) in selected_ids) != allowed:
+            raise ValueError("Selected parameters are aliased outside the requested fixed LoRA scope")
+    if not selected_ids or not trainable_names:
+        raise ValueError("Fixed LoRA scope selected no trainable parameters")
+
+    for _, parameter in named:
+        parameter.requires_grad_(id(parameter) in selected_ids)
+        parameter.grad = None
+    groups = parameter_groups(model)
+    return {
+        "policy": "fixed_lora_scope", "scope": scope,
+        "adapter_modules": sorted(adapters),
+        "trainable_adapter_modules": sorted(trainable_adapters),
+        "adapter_layout": layout,
+        "adapter_layout_sha256": hashlib.sha256(json.dumps(layout, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
+        "selected_layers_by_scope": {side: sorted({item["layer"] for item in layout if item["side"] == side})
+                                     for side in chosen_sides},
+        "trainable_parameter_names": trainable_names,
+        "trainable_head_modules": list(fusion_names) if scope == "fusion_classifier" else [],
+        "original_whisper_weights_trainable": False,
+        "layer_mixture_and_attentive_pooling_trainable": False,
+        "head_scope_semantics": "only bidirectional pooled cross-attention and cross_fusion_head; mixtures/pooling frozen",
+        "total_parameters": sum(parameter.numel() for _, parameter in named),
+        "trainable_parameters": sum(parameter.numel() for _, parameter in named if parameter.requires_grad),
+        "encoder_trainable_parameters": sum(parameter.numel() for parameter in groups["encoder"]),
+        "head_trainable_parameters": sum(parameter.numel() for parameter in groups["head"]),
+        "optimizer_rebuild_required": True, "pending_gradients_cleared": True,
     }

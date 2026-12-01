@@ -355,7 +355,17 @@ class Campaign:
         return self.root / "jobs" / job["key"]
 
     def expected_identity(self, job: dict) -> str:
-        return canonical_hash(semantic_config(engine_config(self.protocol, job)))
+        return canonical_hash(semantic_config(self.engine_config(job)))
+
+    def engine_config(self, job: dict) -> dict:
+        """Resolve this campaign's settings; versioned baseline runners override it."""
+        return engine_config(self.protocol, job)
+
+    def validation_report(self, model, collator, records, memory, config):
+        from .engine import compact_report
+        from .prediction import evaluate_domains
+        return compact_report(evaluate_domains(model, None, collator, records, memory, config,
+                                               method="sequential", selection_metric="macro_f1"))
 
     def is_complete(self, job: dict) -> bool:
         record = self.ledger.job(job["key"])
@@ -508,7 +518,7 @@ class Campaign:
         self.assert_training_allowed()
         key = job["key"]
         directory = self.job_directory(job)
-        config = engine_config(self.protocol, job)
+        config = self.engine_config(job)
         identity = canonical_hash(semantic_config(config))
         record = self.ledger.job(key)
         if record and record["status"].get("trained") and record["status"].get("evaluated"):
@@ -610,7 +620,7 @@ class Campaign:
         language = job["language"]
         fingerprint, train, validation = self._data(config)
         model, retrieval, collator = self._build(config)
-        configure_updates(model, {"policy": "full"})
+        configure_updates(model, config["updates"])
         fractions = self.protocol["memory"]["fractions"]
         reservoirs = [ReservoirMemory(capacity(self.protocol, language, f), reservoir_seed(job["seed"], language, f))
                       for f in fractions]
@@ -621,9 +631,7 @@ class Campaign:
         stage = train_stage(model, retrieval, collator, train[language], memory, config, stage_dir,
                             stage=f"source-{language}", epochs=config["training"]["epochs"], method="sequential",
                             resume=(stage_dir / "last.pt").exists(), admission_memories=reservoirs,
-                            validate_fn=lambda m, b: compact_report(evaluate_domains(
-                                m, None, collator, own, b, config, method="sequential",
-                                selection_metric="macro_f1")),
+                            validate_fn=lambda m, b: self.validation_report(m, collator, own, b, config),
                             on_checkpoint=self.resume_hook(job, directory))
         train_seconds = time.perf_counter() - started
         self.ledger.update_job(job["key"], status={"trained": True})
@@ -674,16 +682,14 @@ class Campaign:
         from .state import read_checkpoint
         fingerprint, train, validation = self._data(config)
         model, _, collator = self._build(config)
-        configure_updates(model, {"policy": "full"})
+        configure_updates(model, config["updates"])
         memory = ReservoirMemory(0, job["seed"])
         stage_dir = directory / "stage"
         started = time.perf_counter()
         stage = train_stage(model, None, collator, train["en"] + train["zh"], memory, config, stage_dir,
                             stage="joint", epochs=config["training"]["epochs"], method="sequential",
                             resume=(stage_dir / "last.pt").exists(),
-                            validate_fn=lambda m, b: compact_report(evaluate_domains(
-                                m, None, collator, validation, b, config, method="sequential",
-                                selection_metric="macro_f1")),
+                            validate_fn=lambda m, b: self.validation_report(m, collator, validation, b, config),
                             on_checkpoint=self.resume_hook(job, directory))
         train_seconds = time.perf_counter() - started
         self.ledger.update_job(job["key"], status={"trained": True})

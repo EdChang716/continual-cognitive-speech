@@ -2,7 +2,8 @@
 
 Adapted from MCIVoice_multilingual models/fusion.py. CAF attends between one
 pooled token per stream; it does not learn frame-to-word alignment. This port
-masks pooling and decoder padding, unlike the reference implementation.
+masks pooling and decoder padding by default. ``legacy_unmasked`` explicitly
+restores the reference implementation's padding behavior for recipe comparisons.
 """
 from __future__ import annotations
 
@@ -38,8 +39,9 @@ class CAFFusionHead(nn.Module):
     """Learned layer mixtures, masked attentive means, pooled CAF and MLP."""
 
     def __init__(self, dimension: int, classes: int, enc_layers: int, dec_layers: int,
-                 heads: int, hidden: int, dropout: float):
+                 heads: int, hidden: int, dropout: float, *, legacy_attention: bool = False):
         super().__init__()
+        self.need_attention_weights = legacy_attention
         self.enc_layer_weights = nn.Parameter(torch.zeros(enc_layers))
         self.dec_layer_weights = nn.Parameter(torch.zeros(dec_layers))
         self.W_enc = nn.Linear(dimension, dimension)
@@ -71,8 +73,8 @@ class CAFFusionHead(nn.Module):
         text = self._pool(text, text_mask, self.W_dec, self.v_dec).unsqueeze(1)
         # Sequence length is one: the attention weight is trivial, as in the
         # reference CAF. Retain its learned value/output projections faithfully.
-        audio_fused, _ = self.cross_attn_enc_to_dec(audio, text, text, need_weights=False)
-        text_fused, _ = self.cross_attn_dec_to_enc(text, audio, audio, need_weights=False)
+        audio_fused, _ = self.cross_attn_enc_to_dec(audio, text, text, need_weights=self.need_attention_weights)
+        text_fused, _ = self.cross_attn_dec_to_enc(text, audio, audio, need_weights=self.need_attention_weights)
         return self.cross_fusion_head(torch.cat((audio_fused[:, 0], text_fused[:, 0]), dim=-1))
 
 
@@ -88,6 +90,9 @@ class MCIVoiceClassifier(nn.Module):
         self.modality = 'audio'
         self.model_name = config.get('name', 'openai/whisper-medium')
         self.model_config = deepcopy(config)
+        self.padding_policy = config.get('padding_policy', 'masked')
+        if self.padding_policy not in ('masked', 'legacy_unmasked'):
+            raise ValueError('MCIVoice padding_policy must be masked or legacy_unmasked')
         self.num_classes = num_classes
         self.feature_dim = 2 * backbone.config.d_model
         self.resolved_revision = getattr(backbone.config, '_commit_hash', None)
@@ -99,7 +104,8 @@ class MCIVoiceClassifier(nn.Module):
         if backbone.config.d_model % heads or not 0 <= dropout < 1:
             raise ValueError('CAF heads must divide d_model and dropout must be in [0, 1)')
         self.classifier = CAFFusionHead(backbone.config.d_model, num_classes, enc_layers, dec_layers,
-                                        heads, hidden, dropout)
+                                        heads, hidden, dropout,
+                                        legacy_attention=self.padding_policy == 'legacy_unmasked')
 
     def train(self, mode: bool = True) -> 'MCIVoiceClassifier':
         super().train(mode)
@@ -112,14 +118,20 @@ class MCIVoiceClassifier(nn.Module):
         return 'input_features', 'attention_mask', 'decoder_input_ids', 'decoder_attention_mask'
 
     def metadata(self) -> dict[str, Any]:
+        legacy = self.padding_policy == 'legacy_unmasked'
         return {'name': self.model_name, 'modality': self.modality, 'architecture': self.architecture,
                 'num_classes': self.num_classes, 'feature_dim': self.feature_dim,
                 'pretrained': self.model_config.get('pretrained', True),
                 'requested_revision': self.model_config.get('revision'), 'resolved_revision': self.resolved_revision,
                 'fusion': 'CAF bidirectional attention between single pooled tokens; no token/frame alignment',
-                'pooling': 'masked attentive mean; original CAF standard deviation is unused',
-                'masking': 'decoder attention and both pooling streams masked; Whisper fixed-window acoustic attention unchanged',
-                'retrieval_features': 'concatenated masked means of last encoder and decoder hidden states; excludes added head'}
+                'padding_policy': self.padding_policy,
+                'caf_attention_need_weights': self.classifier.need_attention_weights,
+                'pooling': ('unmasked attentive mean over all positions; original CAF standard deviation is unused'
+                            if legacy else 'masked attentive mean; original CAF standard deviation is unused'),
+                'masking': ('legacy: no audio/decoder padding masks passed to Whisper; both pooling streams include padding'
+                            if legacy else 'decoder attention and both pooling streams masked; Whisper fixed-window acoustic attention unchanged'),
+                'retrieval_features': ('concatenated unmasked means of last encoder and decoder hidden states; excludes added head'
+                                       if legacy else 'concatenated masked means of last encoder and decoder hidden states; excludes added head')}
 
     def _backbone(self, batch: dict[str, Tensor], *, hidden_states: bool):
         missing = set(self.input_keys()) - set(batch)
@@ -135,12 +147,18 @@ class MCIVoiceClassifier(nn.Module):
             raise ValueError('decoder_attention_mask must use contiguous right padding')
         if tokens.shape[1] > self.encoder.config.max_target_positions:
             raise ValueError('Transcript exceeds Whisper maximum decoder positions')
-        outputs = self.encoder(input_features=features, attention_mask=frame_mask,
-                               decoder_input_ids=tokens, decoder_attention_mask=text_mask,
+        backbone_inputs = dict(input_features=features, decoder_input_ids=tokens,
                                output_hidden_states=hidden_states, use_cache=False, return_dict=True)
+        if self.padding_policy == 'masked':
+            backbone_inputs.update(attention_mask=frame_mask, decoder_attention_mask=text_mask)
+        # Legacy CAF supplied only acoustic features and decoder IDs. In that
+        # mode, EOS-valued padding participates in the decoder and both pools.
+        outputs = self.encoder(**backbone_inputs)
         audio_mask = frame_mask[:, ::2]
         if audio_mask.shape[1] != outputs.encoder_last_hidden_state.shape[1]:
             raise ValueError('Invalid downsampled Whisper frame mask')
+        if self.padding_policy == 'legacy_unmasked':
+            audio_mask, text_mask = torch.ones_like(audio_mask), torch.ones_like(text_mask)
         return outputs, audio_mask, text_mask
 
     def encode(self, batch: dict[str, Tensor]) -> Tensor:

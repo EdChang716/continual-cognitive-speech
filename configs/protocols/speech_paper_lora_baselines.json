@@ -1,0 +1,148 @@
+{
+  "schema_version": 1,
+  "document_type": "paper_lora_baseline_recipes",
+  "protocol_id": "speech_paper_lora_baselines_20261201",
+  "campaign_id": "speech_paper_lora_baselines_20261201",
+  "seeds": [
+    31,
+    42,
+    200
+  ],
+  "orders": [
+    [
+      "en",
+      "zh"
+    ],
+    [
+      "zh",
+      "en"
+    ]
+  ],
+  "prior_test_access": {
+    "campaign": "speech_vast_v2_20261130",
+    "date": "2026-12-01",
+    "purpose": "User-requested diagnostic baseline comparison; this is not a newly untouched test set."
+  },
+  "data_policy": "Unchanged official TAUKADIAL v4 audio, ASR, participant splits and diagnoses. Old reference labels are not substituted.",
+  "scope_policy": {
+    "fixed_adapter_layout": true,
+    "base_training": "both LoRA streams plus all added CAF modules",
+    "adaptation_scopes": [
+      "encoder",
+      "decoder",
+      "both",
+      "fusion_classifier"
+    ],
+    "fusion_classifier_modules": [
+      "cross_attn_enc_to_dec",
+      "cross_attn_dec_to_enc",
+      "cross_fusion_head"
+    ],
+    "other_parameters_frozen": true
+  },
+  "shared": {
+    "backbone": "openai/whisper-medium",
+    "revision": "abdf7c39ab9d0397620ccaea8974cc764cd0953e",
+    "padding_policy": "legacy_unmasked",
+    "hidden_size": 128,
+    "dropout": 0.1,
+    "fusion_num_heads": 4,
+    "num_classes": 2,
+    "prompt_text": "CI classification ",
+    "prompt_prefix_style": "legacy_eos",
+    "batch_size": 2,
+    "evaluation_batch_size": 2,
+    "max_length": 448,
+    "precision": "float32",
+    "targets": [
+      "q_proj",
+      "k_proj",
+      "v_proj",
+      "out_proj",
+      "fc1",
+      "fc2"
+    ]
+  },
+  "recipes": {
+    "en": {
+      "source": "WhisperCARE v4 Supplement Table S7 Delaware / CAF_Delaware top1_t025",
+      "mixture_layers": 6,
+      "lora": {
+        "rank": 4,
+        "alpha": 8,
+        "dropout": 0.1,
+        "last_layers": 10
+      },
+      "lr": 0.000005,
+      "weight_decay": 0.001,
+      "epochs": 10,
+      "step_size": 2,
+      "gamma": 0.1,
+      "early_stopping": {
+        "min_epochs": 5,
+        "patience": 3
+      },
+      "loss": {
+        "type": "cross_entropy",
+        "class_weighting": "inverse_frequency"
+      },
+      "max_grad_norm": null,
+      "checkpoint_selection": "segment_macro_f1",
+      "checkpoint_tie_break": "latest"
+    },
+    "zh": {
+      "source": "WhisperCARE v4 Supplement Table S7 Chou / MCIVoice focal v5",
+      "mixture_layers": 10,
+      "lora": {
+        "rank": 32,
+        "alpha": 64,
+        "dropout": 0.05,
+        "last_layers": 6
+      },
+      "lr": 0.00005,
+      "weight_decay": 0.001,
+      "epochs": 7,
+      "step_size": 3,
+      "gamma": 0.1,
+      "early_stopping": null,
+      "loss": {
+        "type": "focal",
+        "gamma": 2
+      },
+      "max_grad_norm": null,
+      "checkpoint_selection": "segment_macro_f1",
+      "checkpoint_tie_break": "latest"
+    },
+    "joint": {
+      "source": "Canonical CL CAF_joint_top2 English-base source config, adapted to binary TAUKADIAL English+Mandarin",
+      "mixture_layers": 6,
+      "lora": {
+        "rank": 16,
+        "alpha": 32,
+        "dropout": 0.05,
+        "last_layers": 10
+      },
+      "lr": 0.0001,
+      "weight_decay": 0.01,
+      "epochs": 10,
+      "step_size": 2,
+      "gamma": 0.1,
+      "early_stopping": {
+        "min_epochs": 5,
+        "patience": 3
+      },
+      "loss": {
+        "type": "cross_entropy",
+        "class_weighting": "inverse_frequency"
+      },
+      "max_grad_norm": null,
+      "checkpoint_selection": "pooled_participant_mean_macro_f1",
+      "checkpoint_tie_break": "latest"
+    }
+  },
+  "limitations": [
+    "Data and seed panels differ from the previous paper.",
+    "Joint source recipe originally used three classes and English cohorts; this experiment uses two classes and English+Mandarin.",
+    "Framework, minibatch order and adapter initialization can differ from the historical implementation; this is a declared recipe transfer, not bitwise reproduction."
+  ]
+}
