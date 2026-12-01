@@ -14,6 +14,25 @@ from ccspeech.training.v2_protocol import resolve_protocol
 REPO = Path(__file__).resolve().parents[1]
 
 
+def test_audit_hold_blocks_training_even_with_unopened_test_gate(tmp_path):
+    base = resolve_protocol(json.loads((REPO / "configs/protocols/speech_vast_v2.json").read_text()))
+    recipes = json.loads((REPO / "configs/protocols/speech_paper_lora_baselines.json").read_text())
+    protocol = paper_baselines.resolve(base, recipes)
+    root = tmp_path / "campaign"
+    campaign = paper_baselines.PaperBaselineCampaign(
+        protocol, root, remote=LocalDirRemote(tmp_path / "remote"),
+        session={"started_unix": 0, "deadline_unix": 1}, operational={})
+    campaign.assert_training_allowed()
+    hold = tmp_path / "AUDIT_HOLD.json"
+    hold.write_text('{"reason": "input/model parity audit"}')
+    with pytest.raises(RuntimeError, match="held for input/model audit"):
+        campaign.assert_training_allowed()
+    # Read-only state and backup recovery remain available while held.
+    assert campaign.status()["final_test_opened"] is False
+    hold.unlink()
+    campaign.assert_training_allowed()
+
+
 def test_report_recovers_interrupted_frozen_manifest_after_test_gate(tmp_path, monkeypatch):
     base = resolve_protocol(json.loads((REPO / "configs/protocols/speech_vast_v2.json").read_text()))
     recipes = json.loads((REPO / "configs/protocols/speech_paper_lora_baselines.json").read_text())

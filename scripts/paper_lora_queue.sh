@@ -5,6 +5,10 @@ cd "$(dirname "$0")/.."
 REPO="$PWD"
 RUN="runs/paper_lora_20261201"
 SESSION="${CCSPEECH_TMUX:-ccspeech_paper_lora_20261201}"
+if [ -f "$RUN/AUDIT_HOLD.json" ]; then
+  echo "Campaign held for input/model audit; see $RUN/AUDIT_HOLD.json" >&2
+  exit 1
+fi
 if tmux has-session -t "$SESSION" 2>/dev/null || pgrep -f '[c]cspeech( v2 run|\.training\.paper_baselines run)' >/dev/null; then
   echo "An experiment worker/session is already active; inspect before launching." >&2
   exit 1

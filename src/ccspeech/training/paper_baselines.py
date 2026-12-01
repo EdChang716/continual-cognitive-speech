@@ -29,6 +29,13 @@ PROTOCOL_ID = "speech_paper_lora_baselines_20261201"
 RESULT_FOLDER_ID = "1yyABhPdYVpq1IeAAAVbW46aiykfgDWGf"
 
 
+def assert_not_held(root: Path) -> None:
+    """A user-requested audit hold blocks training and final-test admission."""
+    hold = Path(root).resolve().parent / "AUDIT_HOLD.json"
+    if hold.exists():
+        raise RuntimeError(f"Campaign is held for input/model audit: {hold}")
+
+
 def resolve(base: dict, recipes: dict) -> dict:
     if (recipes.get("document_type") != "paper_lora_baseline_recipes"
             or recipes.get("protocol_id") != PROTOCOL_ID
@@ -134,6 +141,10 @@ class PaperBaselineCampaign(Campaign):
     def engine_config(self, job):
         return engine_config(self.protocol, job)
 
+    def assert_training_allowed(self):
+        assert_not_held(self.root)
+        return super().assert_training_allowed()
+
     def validation_report(self, model, collator, records, memory, config):
         if any(row["split"] != "validation" for rows in records.values() for row in rows):
             raise ValueError("Checkpoint selection only accepts validation records")
@@ -207,6 +218,8 @@ def main(argv=None):
                            RESULT_FOLDER_ID))
     campaign = PaperBaselineCampaign(protocol, args.root, remote=remote,
                                       session=read_session(args.session), operational=_load(args.operational))
+    if args.command in {"run", "freeze-report", "final-test"}:
+        assert_not_held(campaign.root)
     from . import v2_select
     # An interrupted freeze/report can leave its JSON present but its archive
     # unverified. Recover these even after the test gate prevents run_plan.
